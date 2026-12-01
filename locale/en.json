@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Prompt forger",
+    "description": "Automated red-team adversarial testing workspace in DSH with attacker, defender, and judge roles stored in local SQLite."
+  }
+}

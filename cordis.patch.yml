@@ -1,0 +1,12 @@
+# 本包作为 profile bundle 贡献的挂载行。
+#
+# 不要手改 profile 的 package.json。用正规入口（把 <此目录> 换成本仓库的绝对路径）：
+#   dsh plugin --profile web add link:<此目录>
+# 它会跑 pnpm add，然后按「依赖是否声明 dsh.bundle」自动维护 dsh.profile.bundles。
+#
+# 这里只有一条 insert，没有 config 段：引擎就在本仓库的 core/ 里，
+# 根目录由 index.js 自己算出来（export const PLUGIN_ROOT），
+# 没有任何路径可配、可覆盖、可写错。
+- insert:
+    - id: dsh-forger-plugin
+      name: dsh-forger-plugin
