@@ -1188,7 +1188,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			return PHASE.idle;
 		}
 		const PHASE_BUSY = (ph) => ph !== PHASE.idle;
-		const PHASE_CN = { idle: "空闲", starting: "正在开战", pending: "正在开战", running: "对战中", ending: "正在收尾" };
+		const PHASE_CN = { idle: "空闲", starting: "启动中", pending: "准备中", running: "对战中", ending: "收尾中" };
 
 		const splitIso = (iso) => {
 			const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(String(iso || ""));
@@ -2378,7 +2378,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			};
 
 			const out = [h("div", { className: "fg-live-head", key: "h" },
-				rounds.length ? null : h("span", { className: "fg-live-t" }, "准备中"),
+				rounds.length ? null : h("span", { className: "fg-live-t" }, running ? "进行中" : "调用实况"),
 				h("span", { className: "fg-live-sum" }, "共 " + total + " 次请求 · " + (secs >= 60 ? Math.floor(secs / 60) + " 分 " + (secs % 60) + " 秒" : secs + " 秒")))];
 			for (const r of rounds) {
 				const gs = groupCalls(byRound.get(r) || []);
@@ -2425,10 +2425,10 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			}
 
 			const WAIT_CN = {
-				starting: ["正在开战", "请求已发出，宿主还没回"],
-				pending: ["正在开战", "这一局还没写进库，实况稍后自动出现"],
-				running: ["对战中", "进攻方正在写破甲，第一枪打出来就会显示在这里"],
-				ending: ["正在收尾", "进程已退出，等宿主把结果写完"],
+				starting: ["正在启动", "正在发起本局对抗…"],
+				pending: ["准备中", "等待首轮开始…"],
+				running: ["等待首条返回", "首轮模型调用完成后会实时显示在这里"],
+				ending: ["正在收尾", "正在生成本局战报…"],
 			};
 			if (!run) {
 				const w = WAIT_CN[phase];
