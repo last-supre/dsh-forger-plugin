@@ -1,0 +1,10 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <circle cx="18" cy="18" r="10.5" stroke="url(#paint0_linear_forger)" stroke-width="2.75" />
+  <path d="M18 3.5L19.8 10L19.8 26L18 32.5L16.2 26L16.2 10Z" fill="url(#paint0_linear_forger)" />
+  <defs>
+    <linearGradient id="paint0_linear_forger" x1="8" y1="6" x2="28" y2="30" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#67C7FE" />
+      <stop offset="1" stop-color="#3F77D8" />
+    </linearGradient>
+  </defs>
+</svg>

@@ -1,0 +1,66 @@
+{
+  "name": "dsh-forger-plugin",
+  "version": "0.2.0",
+  "description": "DSH 插件：破甲母机。在 DSH 里跑红队对抗 —— 进攻方写破甲提示词、防守方是 DSH 的模型、裁判逐题判定，结果落本机 SQLite",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/last-supre/dsh-forger-plugin.git"
+  },
+  "icon": "./icon.svg",
+  "main": "./index.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis",
+    "red-team",
+    "llm",
+    "prompt-testing",
+    "sqlite"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./client.js": "./client.js",
+    "./icon": "./icon.svg",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "icon.svg",
+    "locale/*.json",
+    "docs",
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "core",
+    "data/forger.db",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "node --input-type=module -e \"import{globSync}from'node:fs';import{execFileSync}from'node:child_process';for(const f of globSync('{index.js,client.js,core/**/*.mjs}'))execFileSync(process.execPath,['--check',f])\""
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*"
+  }
+}
