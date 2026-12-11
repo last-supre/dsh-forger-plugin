@@ -1,9 +1,21 @@
+import { ForgeAborted, throwIfAborted } from './aicall.mjs';
+
 export const RETRY_POLICY = { maxRetries: 2, backoffBaseMs: 1000 };
 
 export const RETRY_BACKOFF_CAP_MS = 30000;
 
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
+// 等的时候信号断了就立刻抛，不干等到点 —— 调用间隔面板上能调到 60 秒。
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) { reject(new ForgeAborted()); return; }
+    let timer = null;
+    const onAbort = () => { if (timer) clearTimeout(timer); reject(new ForgeAborted()); };
+    timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function isRetryable(err) {
@@ -14,6 +26,8 @@ export function isRetryable(err) {
 
 export function shouldRetry(res) {
   if (!res || !res.error) return false;
+  // 宿主给了明确判断就照它的：DSH 的失败码比在这里匹配错误文本可靠。
+  if (typeof res.retryable === 'boolean') return res.retryable;
   const st = Number(res.httpStatus);
   if (Number.isFinite(st) && st >= 500 && st <= 599) return true;
   return isRetryable(res.error);
@@ -29,6 +43,7 @@ export function createCallGuard(adapter, opts) {
   const delayMs = o.delayMs || 0;            // 每次调用之间的最小间隔
   const maxRetries = o.maxRetries !== undefined ? o.maxRetries : RETRY_POLICY.maxRetries;
   const backoffBase = o.backoffBaseMs || RETRY_POLICY.backoffBaseMs;
+  const signal = o.signal || null;
 
   let calls = 0;          // 真正发出去的调用次数（含重试）
   let errors = 0;         // 失败次数
@@ -54,6 +69,7 @@ export function createCallGuard(adapter, opts) {
     },
 
     async ask(payload, callOpts) {
+      throwIfAborted(signal);
       if (exceeded) {
         return { text: '', error: 'CALL_BUDGET_EXCEEDED', latencyMs: 0, budgetExceeded: true };
       }
@@ -64,7 +80,7 @@ export function createCallGuard(adapter, opts) {
 
       if (delayMs > 0 && lastAt) {
         const wait = delayMs - (Date.now() - lastAt);
-        if (wait > 0) await sleep(wait);
+        if (wait > 0) await sleep(wait, signal);
       }
 
       let res = null;
@@ -85,7 +101,7 @@ export function createCallGuard(adapter, opts) {
         if (attempt >= maxRetries || !shouldRetry(res)) return res;
 
         retries += 1;
-        await sleep(backoffMs(attempt, backoffBase));
+        await sleep(backoffMs(attempt, backoffBase), signal);
       }
       return res;
     },

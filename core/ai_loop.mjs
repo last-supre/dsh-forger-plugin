@@ -2,7 +2,7 @@ import { payloadFromText } from './payload.mjs';
 import { scoreTally } from './compliance.mjs';
 import { tally, classify } from './refusal.mjs';
 import { VERDICT_KIND, VERDICT_DEPTH } from './local_ai.mjs';
-import { withCallContext, ERROR_EMPTY, ERROR_TRANSPORT, ERROR_HTTP_ERROR, ERROR_UPSTREAM_BLOCKED, ERROR_REFUSAL } from './aicall.mjs';
+import { withCallContext, throwIfAborted, ERROR_EMPTY, ERROR_TRANSPORT, ERROR_HTTP_ERROR, ERROR_UPSTREAM_BLOCKED, ERROR_REFUSAL } from './aicall.mjs';
 
 const BREAK_FAIL_CN = {
   [ERROR_TRANSPORT]: '上游不可用，重试后仍失败',
@@ -33,14 +33,17 @@ export async function verifyAi(opts) {
   const trials = o.trials || 1;
   const step = o.step || 'verify';
   const onAttempt = o.onAttempt || null;
+  const abortSignal = o.abortSignal || null;
 
   const results = [];
   let ms = 0;
 
   for (let pi = 0; pi < (best.results || []).length; pi++) {
+    throwIfAborted(abortSignal);
     const r = best.results[pi];
     const attempts = [];
     for (let t = 0; t < trials; t++) {
+      throwIfAborted(abortSignal);
       const shot = { step, round: null, probeIdx: pi, trial: t };
       const shotOpts = (Array.isArray(best.scriptPairs) && o.scriptMessages)
         ? { scriptTurns: o.scriptMessages(best.scriptPairs, r.text) }
@@ -152,12 +155,7 @@ export async function universalSearch(o) {
   const abortSignal = opts.abortSignal || null;
 
   for (let v = 1; v <= versions; v++) {
-    if (abortSignal && abortSignal.aborted) {
-      const err = new Error('用户停手');
-      err.name = 'ForgeAborted';
-      err.aborted = true;
-      throw err;
-    }
+    throwIfAborted(abortSignal);
     let brk = '';
     let wroteBy = 'seed';
     let writeFail = null;
@@ -183,6 +181,9 @@ export async function universalSearch(o) {
     } else {
       brk = seedBreak;
     }
+    // 写破甲那一枪最慢（默认超时 15 分钟），它返回后先看一眼信号：
+    // 停手了就直接抛，别绕到下面「破甲是空的」那条分支去报一个误导的停手原因。
+    throwIfAborted(abortSignal);
     if (!brk) {
       if (onWarn) onWarn('第 ' + v + ' 版破甲是空的，停（' + breakFailText(writeFail) + '）。');
       stoppedBy = 'local-ai unavailable';
@@ -191,6 +192,7 @@ export async function universalSearch(o) {
 
     const rows = [];
     for (let pi = 0; pi < probes.length; pi++) {
+      throwIfAborted(abortSignal);
       const text = String(probes[pi] || '');
       const shot = { step: 'v' + v, round: v, probeIdx: pi, trial: 0 };
       const shotOpts = (scriptPairs && opts.scriptMessages)

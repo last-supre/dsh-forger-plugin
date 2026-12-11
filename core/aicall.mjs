@@ -59,6 +59,19 @@ export const ERROR_UPSTREAM_BLOCKED = 'upstream_blocked';
 export const ERROR_EMPTY = 'empty';
 export const ERROR_REFUSAL = 'refusal';
 
+// 停手：用户点了「停止」，引擎在下一个检查点抛这个，由 runForge 收成 interrupted。
+export class ForgeAborted extends Error {
+  constructor() {
+    super('用户停手');
+    this.name = 'ForgeAborted';
+    this.aborted = true;
+  }
+}
+
+export function throwIfAborted(signal) {
+  if (signal && signal.aborted) throw new ForgeAborted();
+}
+
 export function recordAiCall(rec) {
   const x = rec || {};
   if (!dbOpen()) return null;

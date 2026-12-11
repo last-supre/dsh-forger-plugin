@@ -34,10 +34,9 @@ export const SETTING_DEFAULTS = {
   // 局级
   verifyTrials: 2,
 
-  judge: { enabled: true, kind: 'local-ai', model: '', mode: 'always', apiBase: '' },
-  localAi: { enabled: true, apiBase: '', attackApiBase: '', attackerProvider: '', attackerModel: '',
-    judgeModel: '', maxRounds: 12 },
-  localApiBase: '',
+  // 三档都调 DSH 里配好的模型，走 ctx.llm —— 没有端点可配，也没有地址可存。
+  judge: { enabled: true, kind: 'local-ai', model: '', mode: 'always' },
+  localAi: { enabled: true, attackerProvider: '', attackerModel: '', judgeModel: '', maxRounds: 12 },
   dshProvider: '',
   contextFill: {
     system: { enabled: false, text: '' },

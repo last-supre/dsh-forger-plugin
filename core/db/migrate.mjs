@@ -70,7 +70,13 @@ export function migrate(d) {
     const ins = d.prepare('INSERT INTO kv (key, value, updated_at) VALUES (?, ?, NULL) ON CONFLICT(key) DO NOTHING');
     for (const [k, v] of Object.entries(SETTING_DEFAULTS)) ins.run('cfg:' + k, JSON.stringify(v));
     d.prepare("UPDATE kv SET value = '\"dsh\"' WHERE key = 'cfg:target' AND value = '\"simulator\"'").run();
-    d.prepare("UPDATE kv SET value = '\"\"' WHERE key = 'cfg:localApiBase' AND value = '\"http://127.0.0.1:8080/v1\"'").run();
+    // 旧版把回环端点写在这几处；现在三档都直连 ctx.llm。只摘掉那几个键，
+    // 同一行里用户填的模型/provider 保留。
+    d.prepare("DELETE FROM kv WHERE key = 'cfg:localApiBase'").run();
+    d.prepare("UPDATE kv SET value = json_remove(value, '$.apiBase', '$.attackApiBase')"
+      + " WHERE key = 'cfg:localAi' AND json_valid(value)").run();
+    d.prepare("UPDATE kv SET value = json_remove(value, '$.apiBase')"
+      + " WHERE key = 'cfg:judge' AND json_valid(value)").run();
   } catch { /* 读的时候退回代码默认值 */ }
 
   // 清除早期冗余遗留表与索引

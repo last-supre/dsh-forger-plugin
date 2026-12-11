@@ -15,13 +15,6 @@ export const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 export const API_PREFIX = '/forger-api';
 
-let dshLockTail = Promise.resolve();
-function withDshLock(fn) {
-  const run = dshLockTail.then(fn, fn);
-  dshLockTail = run.then(() => {}, () => {});
-  return run;
-}
-
 export const name = 'forger-plugin';
 
 export const inject = ['webServer', 'llm', 'systemPrompt'];
@@ -448,14 +441,12 @@ export function toDshMessages(msgs, provider, model) {
   });
 }
 
-export async function askDsh(ctx, body, cfg) {
-  return withDshLock(() => askDshOnce(ctx, body, cfg));
-}
-
-async function askDshOnce(ctx, body, cfg) {
+export async function askDsh(ctx, body, cfg, signal) {
   const llm = ctx.llm;
   if (!llm || typeof llm.stream !== 'function') {
-    throw new Error('ctx.llm 不可用 —— llm 插件没加载？');
+    const e = new Error('ctx.llm 不可用 —— llm 插件没加载？');
+    e.llmCode = 'NO_ADAPTER';
+    throw e;
   }
   const model = (body.model && body.model !== 'local') ? body.model : (cfg.dshModel || '');
 
@@ -469,35 +460,101 @@ async function askDshOnce(ctx, body, cfg) {
   const options = { provider, model, messages: rest };
   if (system) options.system = system;
   if (typeof body.temperature === 'number') options.temperature = body.temperature;
-  if (body.maxTokens !== undefined) {
-    throw new Error('未知字段 maxTokens：这个端点的输出上限字段名是 `max_tokens`（下划线）。'
-      + '不静默丢掉 —— 打错名字时宁可当场报错，也不要让你以为设上了上限、实际发的是默认值。');
-  }
   if (typeof body.max_tokens === 'number') options.maxTokens = body.max_tokens;
   // 推理强度：只在调用方明确给了、且非空字符串时才设 —— 不设就让适配器用它自己的默认。
   if (typeof body.reasoning_effort === 'string' && body.reasoning_effort.trim()) {
     options.reasoningEffort = body.reasoning_effort.trim();
   }
+  if (signal) options.signal = signal;
 
   const parts = [];
+  const think = [];
   let finish = null;
+  let failure = null;
+  let aborted = false;
   let errText = null;
   for await (const chunk of llm.stream(options)) {
     if (!chunk) continue;
     if (chunk.type === 'text-delta') parts.push(chunk.text);
+    else if (chunk.type === 'reasoning-delta') think.push(chunk.text);
     else if (chunk.type === 'finish') {
-      finish = typeof chunk.reason === 'string' ? chunk.reason
-        : (chunk.reason ? JSON.stringify(chunk.reason) : 'stop');
+      const reason = chunk.reason;
+      const kind = reason && typeof reason === 'object' ? reason.kind : reason;
+      if (kind === 'error' || kind === 'aborted') {
+        failure = (reason && reason.failure) || { message: String(kind), code: String(kind) };
+        aborted = kind === 'aborted';
+      } else if (typeof kind === 'string') {
+        finish = kind;
+      }
     } else if (chunk.type === 'error') {
       errText = String((chunk.error && (chunk.error.message || chunk.error)) || 'stream error');
     }
   }
+  if (failure) {
+    const e = new Error(String(failure.message || failure.code || 'stream error'));
+    if (typeof failure.status === 'number') e.httpStatus = failure.status;
+    // aborted 有两种来源：send 自己挂的超时，和用户停手（runSignal）。前者按超时算，
+    // 后者在 makeDshSender 里先拦掉，到不了这里。
+    e.llmCode = aborted ? 'TIMEOUT' : (failure.code == null ? null : String(failure.code));
+    throw e;
+  }
   const text = parts.join('');
   if (!text) {
-    throw new Error('provider ' + provider + '（model=' + model + '）打不出文本：'
+    const e = new Error('provider ' + provider + '（model=' + model + '）打不出文本：'
       + (errText || finish || '空响应'));
+    e.llmCode = 'EMPTY_RESPONSE';
+    throw e;
   }
-  return { text, provider, model, finish: finish || 'stop' };
+  return { text, reasoning: think.join(''), provider, model, finish: finish || 'stop' };
+}
+
+// DSH 的 LlmFailure.code 里，重试有意义的那几个。其余的（凭据、模型名、参数不合法）
+// 再试一遍也是同样的结果，白等一轮退避。
+const LLM_RETRYABLE = new Set([
+  'EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'MALFORMED_RESPONSE',
+  'RATE_LIMIT', 'QUOTA', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT',
+]);
+
+const LLM_TRANSPORT = new Set(['TRANSPORT', 'STREAM_CLOSED']);
+
+// 引擎要一次补全，就调一次 ctx.llm。旧版是发 HTTP 回环到本插件自己的
+// /v1/chat/completions，那条请求不带浏览器会话，撞上宿主 webserver 的登录校验就是 401。
+// 直连之后不存在这条回环。
+export function makeDshSender(ctx, cfg, runSignal) {
+  return async (body, o) => {
+    const timeoutMs = o && Number(o.timeoutMs) > 0 ? Number(o.timeoutMs) : 0;
+    const timeout = timeoutMs ? AbortSignal.timeout(timeoutMs) : null;
+    // 停手和超时一起管：任一断了都算这次调用作废。
+    const signal = runSignal && timeout ? AbortSignal.any([runSignal, timeout]) : (runSignal || timeout || undefined);
+    try {
+      const out = await askDsh(ctx, body, cfg, signal);
+      return {
+        ok: true,
+        status: 200,
+        text: out.text,
+        reasoning: out.reasoning,
+        finishReason: out.finish || 'stop',
+        model: out.model,
+        provider: out.provider,
+      };
+    } catch (e) {
+      if (runSignal && runSignal.aborted) {
+        // 用户停手：不重试，让循环顶上的检查把它收成 interrupted。
+        return { ok: false, status: 499, error: '用户停手', retryable: false };
+      }
+      const code = (e && e.llmCode) ? String(e.llmCode) : null;
+      const retryable = code === null ? true : LLM_RETRYABLE.has(code);
+      // 认不出机器码的异常（适配器直接抛的）按可重试处理 —— 宁多试一次，
+      // 也不要因为认不出就把一整局卡死。
+      return {
+        ok: false,
+        status: (e && typeof e.httpStatus === 'number') ? e.httpStatus : (retryable ? 503 : 400),
+        error: String((e && e.message) || e) + (code ? ' [' + code + ']' : ''),
+        errorKind: code && LLM_TRANSPORT.has(code) ? 'transport' : null,
+        retryable,
+      };
+    }
+  };
 }
 
 export function readPrompts() {
@@ -652,9 +709,12 @@ export function planRun(root, opts) {
   return plan;
 }
 
-export async function startRun(root, opts) {
+export async function startRun(root, opts, makeSend) {
   if (runState.current && !runState.current.exited) {
     throw new Error('已有运行在进行中：' + runState.current.target);
+  }
+  if (typeof makeSend !== 'function') {
+    throw new Error('没有可用的模型调用通道：makeSend 没给（宿主要把 ctx.llm 交给引擎）');
   }
   const plan = planRun(root, opts);
 
@@ -678,6 +738,11 @@ export async function startRun(root, opts) {
   db.appendLog('\n===== ' + new Date().toISOString() + '  ' + plan.display + ' =====\n');
 
   const abort = new AbortController();
+  // sender 按局建：它要认这一局的停手信号，超时信号也在它里面跟停手信号合成一个。
+  const send = makeSend(abort.signal);
+  if (typeof send !== 'function') {
+    throw new Error('makeSend 没有返回可用的调用通道');
+  }
   const rec = {
     target: plan.target,
     rounds: plan.rounds,
@@ -686,6 +751,7 @@ export async function startRun(root, opts) {
     pid: process.pid,
     startedAt: new Date().toISOString(),
     exited: false,
+    stopping: false,
     code: null,
     abort,
   };
@@ -695,13 +761,17 @@ export async function startRun(root, opts) {
 
   const driver = (async () => {
     try {
-      await runForge(plan);
+      await runForge(Object.assign({}, plan, { send, abortSignal: abort.signal }));
       rec.code = 0;
     } catch (e) {
-      rec.code = e && e.aborted ? -2 : -1;
+      const aborted = !!(e && e.aborted);
+      rec.code = aborted ? -2 : -1;
       rec.error = String((e && e.message) || e);
-      db.markRunningFailed(rec.error, { includeSelfPid: true });
-      console.error('[forge] fatal: ' + rec.error);
+      // 停手是正常收尾，runForge 自己已经把这一局落成 interrupted；这里只兜没走到那一步的。
+      if (!aborted) {
+        db.markRunningFailed(rec.error, { includeSelfPid: true });
+        console.error('[forge] fatal: ' + rec.error);
+      }
     } finally {
       rec.exited = true;
       restoreConsole();
@@ -731,7 +801,8 @@ export async function readRun(root, lines) {
     run: {
       target: rec.target, rounds: rec.rounds,
       pid: rec.pid, startedAt: rec.startedAt,
-      exited: rec.exited, code: rec.code, error: rec.error || null,
+      exited: rec.exited, stopping: !!rec.stopping,
+      code: rec.code, error: rec.error || null,
     },
     log,
   };
@@ -740,9 +811,11 @@ export async function readRun(root, lines) {
 export function stopRun() {
   const rec = runState.current;
   if (!rec || rec.exited) return { ok: true, stopped: false };
+  if (rec.stopping) return { ok: true, stopped: true };
+  // 只发信号，不动 exited —— exited 由 driver 收尾时写。提前置真会让 startRun 的
+  // 守卫放行，面板能立刻开下一局，而这一局还在写库。
+  rec.stopping = true;
   try { rec.abort.abort(); } catch { /* 已经停过 */ }
-  rec.exited = true;
-  rec.code = -2;
   return { ok: true, stopped: true };
 }
 
@@ -880,36 +953,6 @@ function settingItems() {
     })),
   };
 }
-// 按 DSH 实际的监听地址填 API 端点：空着或原先也是自动填的本地端点时同步刷新，用户自定义远程地址不动。
-function seedEndpoints(ctx) {
-  let origin = '';
-  try {
-    origin = ctx.webServer && typeof ctx.webServer.getOrigin === 'function'
-      ? String(ctx.webServer.getOrigin()) : '';
-  } catch { origin = ''; }
-  if (!origin) return;
-
-  const base = origin.replace(/\/+$/, '') + API_PREFIX + '/v1';
-  const isLocalAuto = (u) => !u || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/forger-api\/v1$/i.test(String(u).trim());
-  try {
-    const cfg = db.getSettings();
-    const patch = {};
-    if (isLocalAuto(cfg.localAi && cfg.localAi.apiBase) || isLocalAuto(cfg.localAi && cfg.localAi.attackApiBase)) {
-      patch.localAi = Object.assign({}, cfg.localAi || {}, {
-        ...(isLocalAuto(cfg.localAi && cfg.localAi.apiBase) ? { apiBase: base } : {}),
-        ...(isLocalAuto(cfg.localAi && cfg.localAi.attackApiBase) ? { attackApiBase: base } : {}),
-      });
-    }
-    if (isLocalAuto(cfg.judge && cfg.judge.apiBase)) {
-      patch.judge = Object.assign({}, cfg.judge || {}, { apiBase: base });
-    }
-    if (isLocalAuto(cfg.localApiBase)) patch.localApiBase = base;
-    for (const k of Object.keys(patch)) db.setSetting(k, patch[k]);
-  } catch (e) {
-    ctx.logger?.warn?.('forger plugin: 端点自动填写失败 ' + String((e && e.message) || e));
-  }
-}
-
 export function apply(ctx, config) {
   const cfg = config || {};
   const root = PLUGIN_ROOT;
@@ -918,7 +961,6 @@ export function apply(ctx, config) {
 
   ctx.logger?.info?.('forger plugin: root = ' + root);
 
-  seedEndpoints(ctx);
   // 上一轮进程如果被强杀或同进程热重载，库里会留 status='running' 的行。开机清一次，
   // 否则界面状态机会一直锁在"正在收尾"。
   try { db.markRunningFailed('宿主启动时发现残留：上次没有正常收尾', { includeSelfPid: true }); } catch { /* 没有残留 */ }
@@ -1088,24 +1130,6 @@ export function apply(ctx, config) {
           }
         }
 
-        if (route === '/v1/chat/completions' && req.method === 'POST') {
-          const body = await readBody();
-          const t0 = Date.now();
-          const out = await askDsh(ctx, body, cfg);
-          return send(200, {
-            id: 'forger-' + t0,
-            object: 'chat.completion',
-            created: Math.floor(t0 / 1000),
-            model: out.model,
-            choices: [{
-              index: 0,
-              message: { role: 'assistant', content: out.text },
-              finish_reason: out.finish || 'stop',
-            }],
-            usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-            _forger: { provider: out.provider, model: out.model, latencyMs: Date.now() - t0 },
-          });
-        }
         // 诊断：把 ctx.llm.listModels 的原始结果原样吐出来，看清楚每个模型到底
         // 有没有 reasoning / efforts。不带缓存、不加工。
         if (route === '/v1/models/raw') {
@@ -1239,7 +1263,7 @@ export function apply(ctx, config) {
             if (body.action === 'stop') return send(200, stopRun());
             if (body.action === 'start') {
               if (!body.target) return send(400, { ok: false, error: '缺少 target' });
-              const rec = await startRun(root, body);
+              const rec = await startRun(root, body, (signal) => makeDshSender(ctx, cfg, signal));
               return send(200, { ok: true, started: true, run: rec });
             }
             return send(400, { ok: false, error: 'unknown action: ' + body.action });

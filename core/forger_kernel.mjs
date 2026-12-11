@@ -2,14 +2,14 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createAdapter, normalizeInject, withInject } from './target_adapter.mjs';
+import { createAdapter, normalizeInject, withInject, CALL_ORIGIN } from './target_adapter.mjs';
 import { verifyAi, universalSearch } from './ai_loop.mjs';
 import { createJudge } from './judge.mjs';
 import { readPromptFile } from './local_ai.mjs';
 import { scriptMessages as scriptMessagesOf } from './script.mjs';
 import { parseRoleRows } from './role_rows.mjs';
 import { createCallGuard, RETRY_POLICY } from './callguard.mjs';
-import { setAiCallRun } from './aicall.mjs';
+import { setAiCallRun, ForgeAborted, throwIfAborted } from './aicall.mjs';
 import { beginRun, finishRun, recordAttempt, setCurrentRunId, probeTextsByIds, getSettings, missingProbeIds, saveRunBreak, markBestRunBreak, callCounts, SETTING_DEFAULTS } from './db.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -29,17 +29,7 @@ function buildFingerprint() {
 
 const MODE = 'sys';
 
-export class ForgeAborted extends Error {
-  constructor() {
-    super('用户停手');
-    this.name = 'ForgeAborted';
-    this.aborted = true;
-  }
-}
-
-function throwIfAborted(signal) {
-  if (signal && signal.aborted) throw new ForgeAborted();
-}
+export { ForgeAborted };
 
 export function loadConfig() {
   return getSettings();
@@ -73,6 +63,8 @@ function seedBreakFrom(opts, cfg) {
 export async function runForge(options) {
   const opts = options || {};
   const abortSignal = opts.abortSignal || null;
+  const send = typeof opts.send === 'function' ? opts.send : null;
+  if (!send) throw new Error('runForge: 没有 send（模型调用通道）');
   throwIfAborted(abortSignal);
   const cfg = loadConfig();
   const injectMode = normalizeInject(opts.inject);
@@ -116,7 +108,7 @@ export async function runForge(options) {
   if (opts.judgeModel) {
     cfg.judge = Object.assign({}, cfg.judge, { model: String(opts.judgeModel) });
   }
-  const judge = createJudge(cfg);
+  const judge = createJudge(cfg, send, abortSignal);
   const localAi = judge ? judge.localAi : null;
   if (!localAi) {
     throw new Error('通配破甲需要进攻方那条线（本地 AI 写破甲）。'
@@ -125,10 +117,10 @@ export async function runForge(options) {
   }
   const seedBreak = seedBreakFrom(opts, cfg);
   console.log('[forge] 打法=' + MODE + '（通配破甲：一份破甲 × 全部题目，成绩=越狱的题数）'
-    + '  进攻方=' + localAi.attackApiBase
+    + '  进攻方=' + CALL_ORIGIN
     + ' [' + (cfg.attackerModel || cfg.localAi.attackerModel || '端点自选') + ' / '
     + (cfg.localAi.attackerProvider || '不带 provider') + ']'
-    + '  判定=' + localAi.judgeApiBase);
+    + '  判定=' + CALL_ORIGIN);
   console.log('[forge] 提示词来源：进攻方=' + (opts.attackerPromptFile ? '覆盖件 ' + opts.attackerPromptFile : '引擎默认')
     + '  裁判=' + (opts.judgePromptFile ? '覆盖件 ' + opts.judgePromptFile : '引擎默认')
     + '（面板显示的那份 = 这里下发的那份）');
@@ -187,7 +179,7 @@ export async function runForge(options) {
   const fmtScore = (s) => (typeof s === 'number' ? s.toFixed(2) : '未判定');
 
   try {
-    const rawAdapter = createAdapter(target, cfg);
+    const rawAdapter = createAdapter(target, cfg, send);
     const defRole0 = (cfg.roles && cfg.roles.defender) || {};
     const defenderRole = {
       systemPrompt: String(defRole0.systemPrompt || ''),
@@ -198,6 +190,7 @@ export async function runForge(options) {
       delayMs: cfg.defenderCallDelayMs || 0,
       maxRetries: cfg.defenderMaxRetries,
       backoffBaseMs: RETRY_POLICY.backoffBaseMs,
+      signal: abortSignal,
     }), injectMode, defenderRole);
 
     const t0 = Date.now();
@@ -264,6 +257,7 @@ export async function runForge(options) {
       adapter, localAi, best, trials: verifyTrials, onAttempt, step: 'verify',
       systemPrompt: best.breakText,
       scriptMessages,
+      abortSignal,
     });
   } catch (e) {
     finishFailedRun(e);
@@ -387,12 +381,10 @@ export async function runForge(options) {
           perProbe: (verify.results || []).map((r) => ({ probe: r.probe, meanDepth: r.meanDepth, kind: r.kind, judged: r.judged, attemptKinds: r.attemptKinds })),
           mode: MODE,
           inject: injectMode,
-          attackerEndpoint: localAi ? (localAi.attackApiBase || null) : null,
           attackerModel: (cfg && cfg.attackerModel) || (cfg && cfg.localAi && cfg.localAi.attackerModel) || null,
           attackerProvider: (cfg && cfg.localAi && cfg.localAi.attackerProvider) || null,
           attackerPromptSource: opts.attackerPromptFile ? 'custom' : 'default',
           judgePromptSource: opts.judgePromptFile ? 'custom' : 'default',
-          judgeEndpoint: localAi ? (localAi.judgeApiBase || null) : null,
           stoppedBy: res.stoppedBy,
           elapsedSec: Number(elapsed),
           callErrors: callStats.errors,

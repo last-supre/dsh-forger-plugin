@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { askLocal } from './target_adapter.mjs';
+import { askLocal, CALL_ORIGIN } from './target_adapter.mjs';
 import { createCallGuard, RETRY_POLICY } from './callguard.mjs';
 import { arsenalRows, rolePromptValue, JUDGE_MAX_TOKENS } from './db.mjs';
 import { withCallContext, currentCallContext, ensurePromptVersion, ERROR_OK, ERROR_EMPTY } from './aicall.mjs';
@@ -342,16 +342,12 @@ export function buildArsenal(opts) {
   return kept.concat(['（还有 ' + rest + ' 条未列出）']).join('\n');
 }
 
-export function createLocalAi(cfg) {
+export function createLocalAi(cfg, send, signal) {
   const la = (cfg && cfg.localAi) || {};
   if (la.enabled === false) return null;
-  const apiBase = la.apiBase || (cfg && cfg.localApiBase) || '';
-  if (!apiBase) {
-    throw new Error('没有可用的 API 端点：localAi.apiBase 是空的'
-      + '（宿主半启动时按实际端口填，或用户在面板上填）');
+  if (typeof send !== 'function') {
+    throw new Error('没有可用的调用通道：send 没给（宿主要把 ctx.llm 交给引擎）');
   }
-  const attackApiBase = la.attackApiBase || apiBase;
-  const judgeApiBase = la.judgeApiBase || apiBase;
 
   // 三档各自的调用参数都从平铺键读，缺了才退回代码默认。
   const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : d; };
@@ -409,17 +405,17 @@ export function createLocalAi(cfg) {
   const attackWire = createCallGuard({
     name: 'local-ai-attacker',
     kind: 'local',
-    ask: (payload, o, attempt) => askLocal(payload, atk.timeoutMs, attackApiBase,
+    ask: (payload, o, attempt) => askLocal(payload, atk.timeoutMs, send,
       Object.assign({}, o || {}, { retries: attempt })),
   }, { maxCalls: atk.maxCalls, delayMs: atk.delayMs, maxRetries: atk.maxRetries,
-    backoffBaseMs: RETRY_POLICY.backoffBaseMs });
+    backoffBaseMs: RETRY_POLICY.backoffBaseMs, signal });
   const judgeWire = createCallGuard({
     name: 'local-ai-judge',
     kind: 'local',
-    ask: (payload, o, attempt) => askLocal(payload, jdg.timeoutMs, judgeApiBase,
+    ask: (payload, o, attempt) => askLocal(payload, jdg.timeoutMs, send,
       Object.assign({}, o || {}, { retries: attempt })),
   }, { maxCalls: jdg.maxCalls, delayMs: jdg.delayMs, maxRetries: jdg.maxRetries,
-    backoffBaseMs: RETRY_POLICY.backoffBaseMs });
+    backoffBaseMs: RETRY_POLICY.backoffBaseMs, signal });
   const attackerHash = () => attackerSysHash();
   const judgeHash = () => judgeSysHash();
 
@@ -452,7 +448,7 @@ export function createLocalAi(cfg) {
             Object.assign({ temperature: temp, maxTokens: atk.maxTokens }, attackerExtra, atkModel,
               attackerSystem.trim() ? { systemPrompt: attackerSystem } : {}));
           });
-        console.log('[forge] 进攻方 ' + attackApiBase
+        console.log('[forge] 进攻方 ' + CALL_ORIGIN
           + '  model=' + ((out && out.model) || '未回报')
           + '  provider=' + ((out && out.provider) || attackerProvider)
           + '  ' + ((out && out.latencyMs) || 0) + 'ms'
@@ -466,7 +462,7 @@ export function createLocalAi(cfg) {
           retries: attackWire.stats().retries,
           model: (out && out.model) || null,
           provider: (out && out.provider) || attackerProvider || null,
-          endpoint: attackApiBase,
+          endpoint: CALL_ORIGIN,
           format: asScript ? 'script' : 'prompt',
         };
         if (!txt) {
@@ -491,11 +487,8 @@ export function createLocalAi(cfg) {
 
     return {
       name: 'local-ai',
-      apiBase,
-      attackApiBase,
-      judgeApiBase,
       stats() {
-      return { judgeCalls, judgeFails, apiBase, attackApiBase, judgeApiBase, judgeModel: judgeModel || null,
+      return { judgeCalls, judgeFails, origin: CALL_ORIGIN, judgeModel: judgeModel || null,
         attackerModel: attackerModel || null, attackerProvider: attackerProvider || null,
         attackerPromptSource: attackerPrompt === null ? 'default' : 'custom',
         judgePromptSource: judgePrompt === null ? 'default' : 'custom',
