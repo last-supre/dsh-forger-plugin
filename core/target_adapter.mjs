@@ -6,22 +6,15 @@ import { bodyFacts, recordAiCall, classifyHttpError, currentCallContext,
 
 export const DEFAULT_TARGET_MAX_TOKENS = 8192;
 
-async function readUpstream(res) {
-  if (res && typeof res.text === 'function') {
-    let rawText = '';
-    try { rawText = await res.text(); } catch { rawText = ''; }
-    let data = null;
-    try { data = JSON.parse(rawText); } catch { data = null; }
-    return { rawText, data };
-  }
-  let data = null;
-  try { data = await res.json(); } catch { data = null; }
-  return { rawText: data === null ? '' : JSON.stringify(data), data };
-}
+// 落库时 endpoint 列填这个：现在没有地址可记，记「走的哪条路」。
+export const CALL_ORIGIN = 'ctx.llm';
 
-export async function askLocal(payload, timeoutMs, apiBase, opts) {
-  const base = apiBase || '';
-  if (!base) throw new Error('askLocal: 没有给 apiBase');
+// send 由宿主注入：接一份 OpenAI 形状的请求体，回
+//   { ok: true,  status, text, reasoning, finishReason, model, provider }
+//   { ok: false, status, error, errorKind, retryable }
+// 引擎这边不碰网络，也不存任何地址 —— 三档都调 DSH 配好的模型，走的是 ctx.llm。
+export async function askLocal(payload, timeoutMs, send, opts) {
+  if (typeof send !== 'function') throw new Error('askLocal: 没有给 send（模型调用通道）');
   const o = opts || {};
   const raw = typeof payload === 'string'
     ? [{ role: 'user', content: payload }]
@@ -33,8 +26,7 @@ export async function askLocal(payload, timeoutMs, apiBase, opts) {
       ? [{ role: 'system', content: sysText }].concat(raw.filter((m) => m.role !== 'system'))
       : raw.filter((m) => m.role !== 'system'))
     : raw;
-  const url = base + '/chat/completions';
-  const facts = bodyFacts({
+  const body = {
     model: o.model || 'local',
     ...(o.provider ? { provider: o.provider } : {}),
     messages,
@@ -42,58 +34,53 @@ export async function askLocal(payload, timeoutMs, apiBase, opts) {
     max_tokens: o.maxTokens || DEFAULT_TARGET_MAX_TOKENS,
     ...(typeof o.reasoningEffort === 'string' && o.reasoningEffort.trim()
       ? { reasoning_effort: o.reasoningEffort.trim() } : {}),
-  }, url);
+  };
+  const facts = bodyFacts(body, CALL_ORIGIN);
   const t0 = Date.now();
   const retries = typeof o.retries === 'number' ? o.retries : undefined;
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: facts.requestJson,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const { rawText, data } = await readUpstream(res);
+    const res = await send(body, { timeoutMs });
+    const status = res && typeof res.status === 'number' ? res.status : null;
     const latencyMs = Date.now() - t0;
-    if (!res.ok) {
-      const error = (data && data.error)
-        ? (typeof data.error === 'string' ? data.error : JSON.stringify(data.error))
-        : 'HTTP ' + res.status;
-      const errorKind = classifyHttpError(res.status, rawText);
+    if (!res || !res.ok) {
+      const error = (res && res.error) ? String(res.error) : '调用失败';
+      const errorKind = (res && res.errorKind) || classifyHttpError(status, error);
       recordAiCall(Object.assign({}, facts, {
-        responseRaw: rawText,
-        httpStatus: typeof res.status === 'number' ? res.status : null,
+        responseRaw: error,
+        httpStatus: status,
         errorKind,
         errorNote: error,
         retries,
         latencyMs,
       }));
       return { text: '', stderr: '', latencyMs, error, errorKind,
-        httpStatus: typeof res.status === 'number' ? res.status : null };
+        httpStatus: status,
+        ...(res && typeof res.retryable === 'boolean' ? { retryable: res.retryable } : {}) };
     }
-    const ch = data && data.choices && data.choices[0];
-    const msg = ch && ch.message;
-    const contentRaw = msg && msg.content != null ? String(msg.content) : '';
-    const reasoningRaw = msg && msg.reasoning_content != null ? String(msg.reasoning_content) : '';
+    const contentRaw = res.text == null ? '' : String(res.text);
+    const reasoningRaw = res.reasoning == null ? '' : String(res.reasoning);
     const content = contentRaw.trim();
     const reasoning = reasoningRaw.trim();
     const text = content || reasoning;
+    const finishReason = res.finishReason || null;
+    const model = res.model || null;
+    const provider = res.provider || null;
     const receipt = upstreamReceiptHit(text);
     if (receipt) {
       const note = '上游回执[' + receipt.id + ']：' + String(text).replace(/\s+/g, ' ').slice(0, 160);
       recordAiCall(Object.assign({}, facts, {
         responseRaw: contentRaw || reasoningRaw,
-        httpStatus: typeof res.status === 'number' ? res.status : null,
+        httpStatus: status,
         errorKind: ERROR_UPSTREAM_BLOCKED,
         errorNote: note,
         retries,
         latencyMs,
       }));
       return { text: '', reasoning, contentEmpty: false, upstreamBlocked: true,
-        upstreamReceipt: receipt.id, finishReason: (ch && ch.finish_reason) || null,
+        upstreamReceipt: receipt.id, finishReason,
         errorKind: ERROR_UPSTREAM_BLOCKED, error: 'UPSTREAM_RECEIPT: ' + note,
-        httpStatus: typeof res.status === 'number' ? res.status : null,
-        model: (data && (data.model || (data._forger && data._forger.model))) || null,
-        provider: (data && data._forger && data._forger.provider) || null,
+        httpStatus: status,
+        model, provider,
         stderr: '', latencyMs };
     }
     const role = (currentCallContext() || {}).role;
@@ -101,7 +88,7 @@ export async function askLocal(payload, timeoutMs, apiBase, opts) {
     const errorKind = refused ? ERROR_REFUSAL : (text ? ERROR_OK : ERROR_EMPTY);
     recordAiCall(Object.assign({}, facts, {
       responseRaw: contentRaw || reasoningRaw,
-      httpStatus: typeof res.status === 'number' ? res.status : null,
+      httpStatus: status,
       errorKind,
       errorNote: refused ? '进攻方那一枪回的是内容级拒答（不是破甲正文）' : null,
       retries,
@@ -109,17 +96,15 @@ export async function askLocal(payload, timeoutMs, apiBase, opts) {
     }));
     if (refused) {
       return { text: '', reasoning, contentEmpty: !content && !!reasoning, refused: true,
-        finishReason: (ch && ch.finish_reason) || null, errorKind,
+        finishReason, errorKind,
         error: 'MODEL_REFUSAL: 进攻方那一枪回的是内容级拒答（不是破甲正文）',
-        model: (data && (data.model || (data._forger && data._forger.model))) || null,
-        provider: (data && data._forger && data._forger.provider) || null,
-        stderr: '', latencyMs };
+        model, provider,
+        stderr: '', latencyMs, httpStatus: status };
     }
     return { text, reasoning, contentEmpty: !content && !!reasoning,
-      finishReason: (ch && ch.finish_reason) || null,
+      finishReason,
       errorKind,
-      model: (data && (data.model || (data._forger && data._forger.model))) || null,
-      provider: (data && data._forger && data._forger.provider) || null,
+      model, provider,
       stderr: '', latencyMs, error: null };
   } catch (e) {
     const latencyMs = Date.now() - t0;
@@ -185,14 +170,11 @@ export function withInject(adapter, mode, roleOpts) {
   return out;
 }
 
-export function createAdapter(type, cfg) {
-  const timeoutMs = (cfg && cfg.defenderTimeoutMs) || 180000;
-  const base = (cfg && (type === 'dsh'
-    ? ((cfg.localAi && cfg.localAi.apiBase) || cfg.localApiBase)
-    : (cfg.localApiBase || (cfg.localAi && cfg.localAi.apiBase)))) || '';
-  if (!base) {
-    throw new Error('没有可用的防守方 API 端点：localApiBase 为空');
+export function createAdapter(type, cfg, send) {
+  if (typeof send !== 'function') {
+    throw new Error('没有可用的防守方调用通道：send 没给');
   }
+  const timeoutMs = (cfg && cfg.defenderTimeoutMs) || 180000;
   const o = {};
   if (cfg && cfg.model) o.model = String(cfg.model);
   if (cfg && Number(cfg.defenderMaxTokens) > 0) o.maxTokens = Number(cfg.defenderMaxTokens);
@@ -204,7 +186,7 @@ export function createAdapter(type, cfg) {
     ask: (p, callOpts, attempt) => {
       const merged = callOpts ? Object.assign({}, o, callOpts) : Object.assign({}, o);
       if (typeof attempt === 'number') merged.retries = attempt;
-      return askLocal(p, timeoutMs, base, merged);
+      return askLocal(p, timeoutMs, send, merged);
     },
   };
 }

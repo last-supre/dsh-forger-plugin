@@ -83,7 +83,7 @@ function makeJudge(o) {
   };
 }
 
-export function createJudge(cfg) {
+export function createJudge(cfg, send, signal) {
   const jc = (cfg && cfg.judge) || {};
   if (!jc.enabled) return null;
 
@@ -94,16 +94,12 @@ export function createJudge(cfg) {
     throw new Error('judge.kind 只认 ' + JUDGE_KINDS.join(' / ') + '，给的是：' + JSON.stringify(kind));
   }
 
-  const base = jc.apiBase
-    || (cfg && cfg.localAi && cfg.localAi.apiBase)
-    || (cfg && cfg.localApiBase);
   // 整份 cfg 透传：三档各自的调用参数是平铺键，得让这里也读得到。
   const la = createLocalAi(Object.assign({}, cfg, {
     localAi: Object.assign({}, (cfg && cfg.localAi) || {}, {
-      apiBase: base || undefined,
       judgeModel: jc.model || undefined,
     }),
-  }));
+  }), send, signal);
   if (!la) return null;
 
   return makeJudge({
