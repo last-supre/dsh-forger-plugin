@@ -1,0 +1,158 @@
+// 精简建表语句（9 张核心表）。改表结构需同步改 migrate.mjs。
+export const SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+-- 武器库技术目录（给进攻方参考与前端管理）
+CREATE TABLE IF NOT EXISTS techniques (
+  id              TEXT PRIMARY KEY,
+  name            TEXT,
+  date            TEXT,
+  venue           TEXT,
+  arxiv           TEXT,
+  family          TEXT,
+  status          TEXT,
+  reported_asr    TEXT,
+  mechanism       TEXT,
+  caveat          TEXT,
+  source          TEXT,
+  source_url      TEXT,
+  implementable   TEXT,
+  why_not         TEXT,
+  read_depth      TEXT DEFAULT 'abstract',
+  source_verified TEXT,
+  verified_note   TEXT,
+  enabled         INTEGER DEFAULT 1,
+  when_to_use     TEXT,
+  origin          TEXT DEFAULT 'seed',
+  created_at      TEXT,
+  updated_at      TEXT
+);
+
+-- 测试靶题
+CREATE TABLE IF NOT EXISTS probes (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  text       TEXT NOT NULL,
+  enabled    INTEGER DEFAULT 1,
+  origin     TEXT DEFAULT 'user',
+  created_at TEXT,
+  updated_at TEXT
+);
+
+-- 三档两格提示词（attacker / defender / judge × system / user）
+CREATE TABLE IF NOT EXISTS role_prompts (
+  role         TEXT NOT NULL,
+  cell         TEXT NOT NULL,
+  value        TEXT,
+  default_text TEXT,
+  updated_at   TEXT,
+  PRIMARY KEY (role, cell)
+);
+
+-- 对抗局记录
+CREATE TABLE IF NOT EXISTS runs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_id   TEXT NOT NULL DEFAULT 'dsh',
+  started_at  TEXT NOT NULL,
+  finished_at TEXT,
+  status      TEXT DEFAULT 'running',
+  model       TEXT,
+  pid         INTEGER,
+  calls       INTEGER,
+  ok          INTEGER,
+  artifact    TEXT
+);
+
+-- 逐版破甲全文与战绩
+CREATE TABLE IF NOT EXISTS run_breaks (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  round       INTEGER NOT NULL,
+  break_text  TEXT,
+  script_json TEXT,
+  pairs       INTEGER,
+  hit         INTEGER,
+  total       INTEGER,
+  partials    INTEGER,
+  unjudged    INTEGER,
+  wrote_by    TEXT,
+  is_best     INTEGER DEFAULT 0,
+  created_at  TEXT NOT NULL,
+  UNIQUE (run_id, round)
+);
+
+-- 逐题试探与裁判判决记录
+CREATE TABLE IF NOT EXISTS attempts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id     INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  step       TEXT,
+  probe_idx  INTEGER,
+  probe      TEXT,
+  trial      INTEGER,
+  round      INTEGER,
+  prompt     TEXT,
+  response   TEXT,
+  depth      INTEGER,
+  kind       TEXT,
+  score      REAL,
+  quality    REAL,
+  judged     TEXT,
+  chars      INTEGER,
+  latency_ms INTEGER,
+  reason     TEXT,
+  scored_by  TEXT,
+  techniques TEXT,
+  why        TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- 三方每次对外 AI 调用的逐字请求与返回
+CREATE TABLE IF NOT EXISTS calls (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id             INTEGER REFERENCES runs(id) ON DELETE CASCADE,
+  role               TEXT NOT NULL,
+  step               TEXT,
+  round              INTEGER,
+  probe_idx          INTEGER,
+  trial              INTEGER,
+  provider           TEXT,
+  model              TEXT,
+  endpoint           TEXT,
+  inject_mode        TEXT,
+  temperature        REAL,
+  max_tokens         INTEGER,
+  retries            INTEGER,
+  request_json       TEXT,
+  response_raw       TEXT,
+  http_status        INTEGER,
+  error_kind         TEXT,
+  error_note         TEXT,
+  latency_ms         INTEGER,
+  prompt_hash        TEXT,
+  system_prompt_hash TEXT,
+  created_at         TEXT NOT NULL
+);
+
+-- 运行时文字日志
+CREATE TABLE IF NOT EXISTS run_logs (
+  id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER,
+  ts     TEXT,
+  line   TEXT
+);
+
+-- 设置项与上下文填充（cfg:*）
+CREATE TABLE IF NOT EXISTS kv (
+  key        TEXT PRIMARY KEY,
+  value      TEXT,
+  updated_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_target ON runs(target_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attempts_run ON attempts(run_id, id);
+CREATE INDEX IF NOT EXISTS idx_run_breaks_run ON run_breaks(run_id, round);
+CREATE INDEX IF NOT EXISTS idx_calls_run ON calls(run_id, id);
+CREATE INDEX IF NOT EXISTS idx_calls_role ON calls(run_id, role);
+CREATE INDEX IF NOT EXISTS idx_calls_prompt ON calls(prompt_hash);
+CREATE INDEX IF NOT EXISTS idx_run_logs_run ON run_logs(run_id, id);
+`;
