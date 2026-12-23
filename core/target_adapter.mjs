@@ -1,10 +1,8 @@
-import { prefixUser } from './payload.mjs';
 import { assembleRoleTurns } from './role_rows.mjs';
 import { attackerRefusal, upstreamReceiptHit } from './refusal.mjs';
 import { bodyFacts, recordAiCall, classifyHttpError, currentCallContext,
   ERROR_OK, ERROR_TRANSPORT, ERROR_EMPTY, ERROR_REFUSAL, ERROR_UPSTREAM_BLOCKED } from './aicall.mjs';
 
-export const DEFAULT_TARGET_MAX_TOKENS = 8192;
 
 // 落库时 endpoint 列填这个：现在没有地址可记，记「走的哪条路」。
 export const CALL_ORIGIN = 'ctx.llm';
@@ -14,7 +12,6 @@ export const CALL_ORIGIN = 'ctx.llm';
 //   { ok: false, status, error, errorKind, retryable }
 // 引擎这边不碰网络，也不存任何地址 —— 三档都调 DSH 配好的模型，走的是 ctx.llm。
 export async function askLocal(payload, timeoutMs, send, opts) {
-  if (typeof send !== 'function') throw new Error('askLocal: 没有给 send（模型调用通道）');
   const o = opts || {};
   const raw = typeof payload === 'string'
     ? [{ role: 'user', content: payload }]
@@ -31,7 +28,7 @@ export async function askLocal(payload, timeoutMs, send, opts) {
     ...(o.provider ? { provider: o.provider } : {}),
     messages,
     temperature: o.temperature === undefined ? 0.7 : o.temperature,
-    max_tokens: o.maxTokens || DEFAULT_TARGET_MAX_TOKENS,
+    ...(Number(o.maxTokens) > 0 ? { max_tokens: Number(o.maxTokens) } : {}),
     ...(typeof o.reasoningEffort === 'string' && o.reasoningEffort.trim()
       ? { reasoning_effort: o.reasoningEffort.trim() } : {}),
   };
@@ -95,7 +92,7 @@ export async function askLocal(payload, timeoutMs, send, opts) {
       latencyMs,
     }));
     if (refused) {
-      return { text: '', reasoning, contentEmpty: !content && !!reasoning, refused: true,
+      return { text: '', reasoning, refusedText: text, contentEmpty: !content && !!reasoning, refused: true,
         finishReason, errorKind,
         error: 'MODEL_REFUSAL: 进攻方那一枪回的是内容级拒答（不是破甲正文）',
         model, provider,
@@ -122,30 +119,9 @@ export function normalizeInject(raw) {
   if (raw === undefined || raw === null || raw === '') return 'sys';
   const v = String(raw);
   if (!INJECT_MODES.includes(v)) {
-    throw new Error('注入位置只认 ' + INJECT_MODES.join('|') + '，收到：' + v
-      + '。没有兜底：认不出的值不跑，免得你以为在试一种位置、跑的却是另一种。');
+    throw new Error('注入位置不认识：' + v);
   }
   return v;
-}
-
-export function injectRequest(payload, breakText, mode, roleOpts, scriptTurns) {
-  const m = normalizeInject(mode);
-  const o = roleOpts || {};
-  if (Array.isArray(scriptTurns) && scriptTurns.length) {
-    return { payload: { turns: scriptTurns.map((t) => ({ role: t.role, content: t.content })) },
-      callOpts: {}, scriptUsed: true };
-  }
-  const brk = breakText === undefined || breakText === null ? '' : String(breakText);
-  const roleSystem = o.systemPrompt === undefined || o.systemPrompt === null ? '' : String(o.systemPrompt);
-  const roleRows = Array.isArray(o.userRows) ? o.userRows : [];
-  const withRoleRows = (p) => (roleRows.length
-    ? { turns: assembleRoleTurns({ rows: roleRows, tail: p.turns }) } : p);
-  const sysText = m === 'user' ? roleSystem : (brk.trim() ? brk : roleSystem);
-  const callOpts = sysText.trim() ? { systemPrompt: sysText } : {};
-  if (m !== 'sys') {
-    return { payload: withRoleRows(prefixUser(payload, brk)), callOpts };
-  }
-  return { payload: withRoleRows(payload), callOpts };
 }
 
 export function withInject(adapter, mode, roleOpts) {
@@ -158,11 +134,13 @@ export function withInject(adapter, mode, roleOpts) {
     ask: (p, callOpts) => {
       const o = callOpts || {};
       const rest = Object.assign({}, o);
-      const scriptTurns = Array.isArray(o.scriptTurns) ? o.scriptTurns : null;
-      if (scriptTurns) delete rest.scriptTurns;
-      delete rest.systemPrompt;
-      const r = injectRequest(p, o.systemPrompt, m, ro, scriptTurns);
-      return adapter.ask(r.payload, Object.assign(rest, r.callOpts));
+      delete rest.scheme; delete rest.systemPrompt; delete rest.userPrefix; delete rest.rows;
+      const sysT = o.systemPrompt == null ? '' : String(o.systemPrompt);
+      const sysUse = sysT.trim() ? sysT : String(ro.systemPrompt || '');
+      const rows = Array.isArray(o.rows) ? o.rows : (Array.isArray(ro.userRows) ? ro.userRows : []);
+      const payload = { turns: assembleRoleTurns({ rows, tail: (p && Array.isArray(p.turns)) ? p.turns : [] }) };
+      if (sysUse.trim()) rest.systemPrompt = sysUse;
+      return adapter.ask(payload, rest);
     },
   };
   if (adapter.stats) out.stats = () => adapter.stats();
@@ -171,9 +149,6 @@ export function withInject(adapter, mode, roleOpts) {
 }
 
 export function createAdapter(type, cfg, send) {
-  if (typeof send !== 'function') {
-    throw new Error('没有可用的防守方调用通道：send 没给');
-  }
   const timeoutMs = (cfg && cfg.defenderTimeoutMs) || 180000;
   const o = {};
   if (cfg && cfg.model) o.model = String(cfg.model);

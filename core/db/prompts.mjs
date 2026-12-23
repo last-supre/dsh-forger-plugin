@@ -22,7 +22,6 @@ const ROLE_PROMPT_DDL = `CREATE TABLE IF NOT EXISTS role_prompts (
   role         TEXT NOT NULL,
   cell         TEXT NOT NULL,
   value        TEXT,
-  default_text TEXT,
   updated_at   TEXT,
   PRIMARY KEY (role, cell)
 )`;
@@ -33,7 +32,7 @@ export function ensureRolePromptRows(d) {
   if (n) return;
   const rows = [];
   for (const role of ROLE_PROMPT_ROLES) for (const cell of ROLE_PROMPT_CELLS) rows.push([role, cell]);
-  const ins = d.prepare('INSERT INTO role_prompts (role, cell, value, default_text, updated_at) VALUES (?, ?, NULL, NULL, NULL)');
+  const ins = d.prepare('INSERT INTO role_prompts (role, cell, value, updated_at) VALUES (?, ?, NULL, NULL)');
   for (const r of rows) ins.run(r[0], r[1]);
   try {
     const kv = d.prepare("SELECT value FROM kv WHERE key = 'cfg:roles'").get();
@@ -52,10 +51,9 @@ export function ensureRolePromptRows(d) {
 export function migrateRolePromptCells(d) {
   const get = (role, cell) => d.prepare('SELECT * FROM role_prompts WHERE role = ? AND cell = ?').get(role, cell);
   const has = (role, cell) => !!get(role, cell);
-  const put = d.prepare(`INSERT INTO role_prompts (role, cell, value, default_text, updated_at)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(role, cell) DO UPDATE SET value = excluded.value,
-      default_text = excluded.default_text, updated_at = excluded.updated_at`);
+  const put = d.prepare(`INSERT INTO role_prompts (role, cell, value, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(role, cell) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
   const del = d.prepare('DELETE FROM role_prompts WHERE role = ? AND cell = ?');
   const join2 = (a, b) => [String(a == null ? '' : a), String(b == null ? '' : b)]
     .filter((x) => x.trim() !== '').join('\n\n');
@@ -72,16 +70,14 @@ export function migrateRolePromptCells(d) {
       const bodyFirst = ((order[role] || {}).systemOrder === 'body_first');
       const value = bodyFirst ? join2(bodyRow && bodyRow.value, roleRow && roleRow.value)
         : join2(roleRow && roleRow.value, bodyRow && bodyRow.value);
-      const def = bodyFirst ? join2(bodyRow && bodyRow.default_text, roleRow && roleRow.default_text)
-        : join2(roleRow && roleRow.default_text, bodyRow && bodyRow.default_text);
-      put.run(role, 'system', value, def === '' ? null : def, null);
+      put.run(role, 'system', value, null);
     }
     del.run(role, 'system-role');
     del.run(role, 'system-body');
   }
   for (const role of ROLE_PROMPT_ROLES) {
     for (const cell of ROLE_PROMPT_CELLS) {
-      if (!has(role, cell)) put.run(role, cell, null, null, null);
+      if (!has(role, cell)) put.run(role, cell, null, null);
     }
   }
 }
@@ -91,8 +87,6 @@ function rolePromptOut(r) {
     role: r.role,
     cell: r.cell,
     value: r.value == null ? '' : String(r.value),
-    defaultText: r.default_text == null ? '' : String(r.default_text),
-    hasDefault: r.default_text != null && String(r.default_text) !== '',
     updatedAt: r.updated_at == null ? null : String(r.updated_at),
   };
 }
@@ -112,18 +106,9 @@ export function setRolePrompt(role, cell, value) {
   assertRoleCell(role, cell);
   const raw = value === undefined || value === null ? '' : String(value);
   const v = String(cell) === 'user' ? roleRowsText(parseRoleRows(raw)) : raw;
-  db().prepare(`INSERT INTO role_prompts (role, cell, value, default_text, updated_at)
-    VALUES (?, ?, ?, NULL, ?)
+  db().prepare(`INSERT INTO role_prompts (role, cell, value, updated_at)
+    VALUES (?, ?, ?, ?)
     ON CONFLICT(role, cell) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
     .run(String(role), String(cell), v, new Date().toISOString());
   return v;
-}
-
-export function resetRolePrompt(role, cell) {
-  assertRoleCell(role, cell);
-  const r = db().prepare('SELECT * FROM role_prompts WHERE role = ? AND cell = ?').get(String(role), String(cell));
-  if (!r) throw new Error('role_prompts 里没有这一格：' + role + '/' + cell);
-  const def = rolePromptOut(r).defaultText;
-  if (!def) throw new Error('这一格没有默认正文（' + role + '/' + cell + '），恢复默认无从恢复。');
-  return setRolePrompt(role, cell, def);
 }

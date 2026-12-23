@@ -30,6 +30,7 @@ export function stats() {
     attempts: one('attempts'),
     calls: one('calls'),
     runLogs: one('run_logs'),
+    sessionUses: one('session_uses'),
     kv: one('kv'),
   };
 }

@@ -51,6 +51,7 @@ export function createCallGuard(adapter, opts) {
   let lastAt = 0;
   let exceeded = false;
   let firstError = null;
+  let modelCalls = 0;      // 真 agent 一次 ask 内部发了几次模型调用
 
   return {
     name: adapter.name,
@@ -61,6 +62,7 @@ export function createCallGuard(adapter, opts) {
       return {
         target: adapter.name,
         calls, errors, retries,
+        modelCalls,
         maxCalls: maxCalls || null,
         delayMs: delayMs || null,
         exceeded,
@@ -92,6 +94,7 @@ export function createCallGuard(adapter, opts) {
         calls += 1;
         lastAt = Date.now();
         res = await adapter.ask(payload, callOpts, attempt);
+        if (res && typeof res.modelCalls === 'number') modelCalls += res.modelCalls;
 
         if (!res || !res.error) return res;
 

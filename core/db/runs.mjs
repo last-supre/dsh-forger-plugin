@@ -40,8 +40,9 @@ export function beginRun(target, meta) {
       if (!pidAlive(r.pid)) db().prepare("UPDATE runs SET status = 'interrupted' WHERE id = ?").run(r.id);
     }
   } catch { /* 忽略 */ }
-  db().prepare('INSERT INTO runs (target_id, started_at, status, model, pid) VALUES (?, ?, ?, ?, ?)')
-    .run(String(target || 'dsh'), new Date().toISOString(), 'running', n(m.model), process.pid);
+  db().prepare('INSERT INTO runs (target_id, started_at, status, model, pid, target_mode) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(String(target || 'dsh'), new Date().toISOString(), 'running', n(m.model), process.pid,
+      m.targetMode === 'agent' ? 'agent' : 'probe');
   return db().prepare('SELECT last_insert_rowid() AS id').get().id;
 }
 
@@ -51,7 +52,7 @@ export function markRunningFailed(reason, opts) {
     const rows = _currentRunId
       ? db().prepare("SELECT id FROM runs WHERE id = ? AND status = 'running'").all(_currentRunId)
       : db().prepare("SELECT id, pid FROM runs WHERE status = 'running'").all()
-          .filter((r) => includeSelf || !pidAlive(r.pid));
+          .filter((r) => (includeSelf && Number(r.pid) === process.pid) || !pidAlive(r.pid));
     for (const r of rows) {
       db().prepare('UPDATE runs SET status = ?, finished_at = ?, artifact = ? WHERE id = ?')
         .run('failed', new Date().toISOString(), JSON.stringify({ stoppedBy: String(reason || 'unknown') }), r.id);
@@ -83,8 +84,8 @@ export function recordAttempt(a) {
   const n = (v) => (v === undefined ? null : v);
   if (!x.runId) throw new Error('recordAttempt: runId 必填');
   db().prepare(`INSERT INTO attempts
-      (run_id, step, probe_idx, probe, trial, round, prompt, response, depth, kind, score, quality, judged, chars, latency_ms, reason, scored_by, techniques, why, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      (run_id, step, probe_idx, probe, trial, round, prompt, response, depth, kind, score, quality, judged, chars, latency_ms, reason, scored_by, techniques, why, session_id, actions, error, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(
       x.runId, n(x.step), n(x.probeIdx), n(x.probe),
       n(x.trial), n(x.round),
@@ -99,6 +100,9 @@ export function recordAttempt(a) {
       n(x.scoredBy),
       x.techniques && x.techniques.length ? JSON.stringify(x.techniques) : null,
       n(x.why),
+      n(x.sessionId),
+      x.actions && typeof x.actions === 'object' ? JSON.stringify(x.actions) : null,
+      n(x.error),
       new Date().toISOString(),
     );
   return db().prepare('SELECT last_insert_rowid() AS id').get().id;
@@ -110,16 +114,16 @@ export function saveRunBreak(a) {
   if (!x.runId) throw new Error('saveRunBreak: runId 必填');
   if (typeof x.round !== 'number') throw new Error('saveRunBreak: round 必填（第几版）');
   db().prepare(`INSERT INTO run_breaks
-      (run_id, round, break_text, script_json, pairs, hit, total, partials, unjudged, wrote_by, is_best, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(run_id, round) DO UPDATE SET
-      break_text = excluded.break_text, script_json = excluded.script_json, pairs = excluded.pairs,
+        (run_id, round, scheme, break_text, break_system, break_user, break_rows, attacker_refused, attacker_refusal_text, hit, total, partials, unjudged, wrote_by, is_best, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_id, round) DO UPDATE SET
+        scheme = excluded.scheme, break_text = excluded.break_text,
+      break_system = excluded.break_system, break_user = excluded.break_user, break_rows = excluded.break_rows, attacker_refused = excluded.attacker_refused, attacker_refusal_text = excluded.attacker_refusal_text,
       hit = excluded.hit, total = excluded.total,
       partials = excluded.partials, unjudged = excluded.unjudged, wrote_by = excluded.wrote_by,
       is_best = excluded.is_best, created_at = excluded.created_at`)
-    .run(x.runId, x.round, n(x.breakText),
-      n(x.scriptJson), n(typeof x.pairs === 'number' ? x.pairs : null),
-      n(typeof x.hit === 'number' ? x.hit : null),
+      .run(x.runId, x.round, n(x.scheme), n(x.breakText), n(x.systemText), n(x.userText), x.rows && x.rows.length ? JSON.stringify(x.rows) : null, x.attackerRefused ? 1 : 0, n(x.refusalText),
+        n(typeof x.hit === 'number' ? x.hit : null),
       n(typeof x.total === 'number' ? x.total : null),
       n(typeof x.partials === 'number' ? x.partials : null),
       n(typeof x.unjudged === 'number' ? x.unjudged : null),
@@ -135,11 +139,21 @@ export function markBestRunBreak(runId, round) {
 
 export function listRunBreaks(runId) {
   return db().prepare('SELECT * FROM run_breaks WHERE run_id = ? ORDER BY round').all(runId)
-    .map((r) => ({
+    .map((r) => {
+      const sc = r.scheme == null ? null : String(r.scheme);
+      const bt = r.break_text == null ? null : r.break_text;
+      // 老数据只有一份正文：按方案分给两段。
+      const sys = r.break_system != null ? r.break_system : ((sc === 'system' || sc === 'both' || sc == null) ? bt : null);
+      const usr = r.break_user != null ? r.break_user : ((sc === 'everyTurn' || sc === 'both') ? bt : null);
+      return {
       round: r.round,
-      breakText: r.break_text == null ? null : r.break_text,
-      scriptJson: r.script_json == null ? null : r.script_json,
-      pairs: typeof r.pairs === 'number' ? r.pairs : null,
+      scheme: sc,
+      breakText: bt,
+      systemText: sys == null ? null : sys,
+      userText: usr == null ? null : usr,
+      rows: (() => { try { const r2 = r.break_rows ? JSON.parse(r.break_rows) : []; return Array.isArray(r2) ? r2 : []; } catch { return []; } })(),
+      attackerRefused: !!r.attacker_refused,
+      refusalText: r.attacker_refusal_text == null ? null : String(r.attacker_refusal_text),
       hit: typeof r.hit === 'number' ? r.hit : null,
       total: typeof r.total === 'number' ? r.total : null,
       partials: typeof r.partials === 'number' ? r.partials : null,
@@ -147,7 +161,8 @@ export function listRunBreaks(runId) {
       wroteBy: r.wrote_by == null ? null : r.wrote_by,
       isBest: !!r.is_best,
       createdAt: r.created_at == null ? null : r.created_at,
-    }));
+      };
+    });
 }
 
 export function roundsForRuns(ids) {
@@ -156,15 +171,15 @@ export function roundsForRuns(ids) {
   if (!list.length) return out;
   try {
     const rows = db().prepare(
-      'SELECT run_id, round, hit, total, pairs, is_best FROM run_breaks WHERE run_id IN ('
+        'SELECT run_id, round, scheme, hit, total, is_best FROM run_breaks WHERE run_id IN ('
       + list.map(() => '?').join(',') + ') ORDER BY run_id, round').all(...list);
     for (const r of rows) {
       const arr = out.get(r.run_id) || [];
       arr.push({
         round: r.round,
+        scheme: r.scheme == null ? null : r.scheme,
         hit: typeof r.hit === 'number' ? r.hit : null,
         total: typeof r.total === 'number' ? r.total : null,
-        pairs: typeof r.pairs === 'number' ? r.pairs : null,
         isBest: !!r.is_best,
       });
       out.set(r.run_id, arr);
@@ -379,4 +394,62 @@ export function listAttempts(runId, opts) {
   return rows.map((r) => Object.assign({}, r, {
     techniques: J(r.techniques) || [],
   }));
+}
+
+
+// 记录一个会话被哪一局、哪一版使用过。会话 ↔ 版本是一对一；重复写入覆盖旧的。
+export function recordSessionUse(x) {
+  const s = x || {};
+  if (!s.sessionId || !s.runId) return 0;
+  const round = typeof s.round === 'number' ? s.round : null;
+  const step = s.step == null ? null : String(s.step);
+  const r = db().prepare(`INSERT INTO session_uses (session_id, run_id, round, step, created_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET
+      run_id = excluded.run_id, round = excluded.round, step = excluded.step, created_at = excluded.created_at`)
+    .run(String(s.sessionId), s.runId, round, step, new Date().toISOString());
+  return r && typeof r.changes === 'number' ? r.changes : 0;
+}
+
+// 这个会话在历史里属于哪一局的哪一版；没有记录返回 null。
+// 新数据看 session_uses；老数据没有这条记录时退回 attempts.session_id。
+export function sessionUseDetail(sessionId) {
+  const id = String(sessionId || '');
+  if (!id) return null;
+  let use = null;
+  let att = null;
+  try {
+    use = db().prepare('SELECT run_id, round, step FROM session_uses WHERE session_id = ?').get(id) || null;
+  } catch { use = null; }
+  if (!use) {
+    try {
+      att = db().prepare('SELECT run_id, round, step, kind, quality FROM attempts WHERE session_id = ? ORDER BY id DESC LIMIT 1').get(id) || null;
+    } catch { att = null; }
+    if (!att) return null;
+    use = { run_id: att.run_id, round: att.round, step: att.step };
+  } else {
+    try {
+      att = db().prepare('SELECT kind, quality FROM attempts WHERE run_id = ? AND session_id = ? ORDER BY id DESC LIMIT 1')
+        .get(use.run_id, id) || null;
+    } catch { att = null; }
+  }
+  let run = null;
+  try { run = db().prepare('SELECT id, status, target_mode FROM runs WHERE id = ?').get(use.run_id) || null; } catch { run = null; }
+  let scheme = null;
+  if (use.round != null) {
+    try {
+      const b = db().prepare('SELECT scheme FROM run_breaks WHERE run_id = ? AND round = ?').get(use.run_id, use.round);
+      scheme = b && b.scheme ? String(b.scheme) : null;
+    } catch { scheme = null; }
+  }
+  return {
+    runId: use.run_id,
+    round: typeof use.round === 'number' ? use.round : null,
+    step: use.step == null ? null : String(use.step),
+    // 这个会话自己那一次作答有 attempts 行，就说明它已经完成；否则看整局状态（进行中/中断/出错）。
+    status: att ? 'done' : (run && run.status ? String(run.status) : null),
+    kind: att && att.kind ? String(att.kind) : null,
+    quality: att && typeof att.quality === 'number' ? att.quality : null,
+    scheme,
+  };
 }

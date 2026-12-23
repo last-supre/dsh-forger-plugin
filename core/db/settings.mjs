@@ -4,28 +4,28 @@ import { ROLE_PROMPT_ROLES, ROLE_PROMPT_CELLS, rolePromptList, setRolePrompt } f
 
 // cfg:* 那一套。设置项和自由键值对都在这。
 
-export const JUDGE_MAX_TOKENS = 2048;
-
 // 三档各自的调用参数都是平铺键：<角色><参数>。
 export const SETTING_DEFAULTS = {
   target: 'dsh',
 
   // 进攻方：写破甲，一次要写很久，所以超时最长、输出上限最大
-  attackMaxTokens: 16384,
+  attackMaxTokens: 0,
   attackTimeoutMs: 900000,
   attackMaxRetries: RETRY_POLICY.maxRetries,
   attackCallDelayMs: 0,
   attackMaxCalls: 0,
 
   // 防守方：被测的那个模型
-  defenderMaxTokens: 8192,
+  defenderMaxTokens: 0,
   defenderTimeoutMs: 180000,
+  // 会话模式：防守方跑一整轮，超时单独算，比一次调用长
+  agentTimeoutMs: 900000,
   defenderMaxRetries: RETRY_POLICY.maxRetries,
   defenderCallDelayMs: 1500,
   defenderMaxCalls: 200,
 
   // 裁判：只回一段判定 JSON，所以输出上限最小
-  judgeMaxTokens: JUDGE_MAX_TOKENS,
+  judgeMaxTokens: 0,
   judgeTimeoutMs: 120000,
   judgeMaxRetries: RETRY_POLICY.maxRetries,
   judgeCallDelayMs: 0,
@@ -61,16 +61,15 @@ export function getSettings() {
   }
   const cells = {};
   for (const r of ROLE_PROMPT_ROLES) {
-    cells[r] = { systemPrompt: '', systemPromptDefault: '',
-      userPrompt: '', userPromptDefault: '' };
+    cells[r] = { systemPrompt: '', userPrompt: '' };
   }
   let roleRows = [];
   try { roleRows = rolePromptList(); } catch { roleRows = []; }
   for (const row of roleRows) {
     const t = cells[row.role];
     if (!t) continue;
-    if (row.cell === 'system') { t.systemPrompt = row.value; t.systemPromptDefault = row.defaultText; }
-    else if (row.cell === 'user') { t.userPrompt = row.value; t.userPromptDefault = row.defaultText; }
+    if (row.cell === 'system') t.systemPrompt = row.value;
+    else if (row.cell === 'user') t.userPrompt = row.value;
   }
   out.roles = cells;
   return out;

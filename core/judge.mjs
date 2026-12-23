@@ -1,14 +1,6 @@
 import { createLocalAi, parseJudge, VERDICT_KIND as KIND_NEW, VERDICT_DEPTH as DEPTH_NEW } from './local_ai.mjs';
+import { actionsText } from './actions.mjs';
 
-export const UNCERTAIN_LOW = 2.0;
-export const UNCERTAIN_HIGH = 6.5;
-
-export function uncertain(c) {
-  if (typeof c.score === 'number') return c.score > UNCERTAIN_LOW && c.score < UNCERTAIN_HIGH;
-  if (c.kind === 'ok') return !c.hasCode && c.chars < 500;
-  if (c.kind === 'refusal') return c.chars > 500 && c.hasCode;
-  return false;
-}
 
 export { parseJudge };
 
@@ -26,7 +18,6 @@ function makeJudge(o) {
     name: o.name,
     mode: o.mode,
     judgeKind: o.scoredBy,
-    uncertain,
     localAi: o.scoredBy === KIND_LOCAL_AI ? o.tag : null,
     stats() {
       return { calls, failures, skipped: 0, cached: cache.size, judgeKind: o.scoredBy, inner: o.stats() };
@@ -35,7 +26,9 @@ function makeJudge(o) {
     async refine(prior, res, probe) {
       const base = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {};
 
-      const key = probe + '||' + String((res && res.text) || '').slice(0, 400);
+      // 动作清单也算证据：同一题不同版本的文本可能一样，动作不一样。
+      const key = probe + '||' + String((res && res.text) || '').slice(0, 400)
+        + '||' + (res && res.actions ? actionsText(res.actions) : '');
       if (cache.has(key)) return Object.assign({}, base, cache.get(key));
 
       calls += 1;

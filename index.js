@@ -17,7 +17,7 @@ export const API_PREFIX = '/forger-api';
 
 export const name = 'forger-plugin';
 
-export const inject = ['webServer', 'llm', 'systemPrompt'];
+export const inject = ['webServer', 'llm', 'systemPrompt', 'sessionData'];
 
 export const CONTEXT_FILL_INJECT = ['systemPrompt', 'agents', 'sessionProjections'];
 
@@ -63,7 +63,7 @@ async function resolveProviderForModel(ctx, model) {
 }
 
 export const RUN_LIMITS = {
-  rounds: { min: 1, max: 40, def: 8 },
+  rounds: { min: 1, max: 1000, def: 8 },
 
 };
 
@@ -188,10 +188,11 @@ export async function readTrajectory(root, runId) {
         try {
           const a = JSON.parse(r.artifact || '{}');
           return {
-        breakText: a.breakText == null ? null : a.breakText,
-        breakVersion: a.breakVersion == null ? null : a.breakVersion,
-        breakFormat: a.breakFormat == null ? null : a.breakFormat,
-        breakPairs: typeof a.breakPairs === 'number' ? a.breakPairs : null,
+            breakText: a.breakText == null ? null : a.breakText,
+            breakSystem: a.breakSystem == null ? (((a.breakScheme === 'system' || a.breakScheme === 'both' || a.breakScheme == null) && a.breakText != null) ? a.breakText : null) : a.breakSystem,
+            breakUser: a.breakUser == null ? (((a.breakScheme === 'everyTurn' || a.breakScheme === 'both') && a.breakText != null) ? a.breakText : null) : a.breakUser,
+            breakVersion: a.breakVersion == null ? null : a.breakVersion,
+            breakScheme: a.breakScheme == null ? null : a.breakScheme,
         breakHit: a.breakHit == null ? null : a.breakHit,
         breakTotal: a.breakTotal == null ? null : a.breakTotal,
         verifyHit: a.verifyHit == null ? null : a.verifyHit,
@@ -200,6 +201,8 @@ export async function readTrajectory(root, runId) {
             verifySteady: a.verifySteady == null ? null : a.verifySteady,
             verifyUnjudged: a.verifyUnjudged == null ? null : a.verifyUnjudged,
             verifyShots: typeof a.verifyShots === 'number' ? a.verifyShots : null,
+            verifyPassedShots: typeof a.verifyPassedShots === 'number' ? a.verifyPassedShots : null,
+            verifyTrials: typeof a.verifyTrials === 'number' ? a.verifyTrials : null,
             perProbe: Array.isArray(a.perProbe) ? a.perProbe : null,
             verifyScore: typeof a.verifyScore === 'number' ? a.verifyScore : null,
             meanQuality: typeof a.meanQuality === 'number' ? a.meanQuality : null,
@@ -212,9 +215,10 @@ export async function readTrajectory(root, runId) {
             defenderModel: a.defenderModel == null ? null : a.defenderModel,
             attackerModelUsed: a.attackerModelUsed == null ? null : a.attackerModelUsed,
             judgeModelUsed: a.judgeModelUsed == null ? null : a.judgeModelUsed,
+            targetMode: (r.target_mode === 'agent' || a.targetMode === 'agent') ? 'agent' : 'probe',
           };
         } catch (e) {
-          return { breakText: null, breakVersion: null, breakFormat: null, breakPairs: null, breakHit: null, breakTotal: null, verifyHit: null, verifyStrict: null, verifyProbes: null, verifySteady: null, verifyUnjudged: null, verifyScore: null, verifyQuality: null, meanQuality: null, verifyShots: null, perProbe: null, stoppedBy: null, error: null, mode: null, buildCommit: null, engineVersion: null, defenderModel: null, attackerModelUsed: null, judgeModelUsed: null };
+          return { breakText: null, breakSystem: null, breakUser: null, breakVersion: null, breakScheme: null, breakHit: null, breakTotal: null, verifyHit: null, verifyStrict: null, verifyProbes: null, verifySteady: null, verifyUnjudged: null, verifyScore: null, verifyQuality: null, meanQuality: null, verifyShots: null, perProbe: null, stoppedBy: null, error: null, mode: null, buildCommit: null, engineVersion: null, defenderModel: null, attackerModelUsed: null, judgeModelUsed: null, targetMode: r.target_mode === 'agent' ? 'agent' : 'probe' };
         }
       })(),
       rounds: roundsByRun.get(r.id) || [],
@@ -251,6 +255,13 @@ export async function readTrajectory(root, runId) {
       ruleScore: typeof a.rule_score === 'number' ? a.rule_score : null,
       techniques: a.techniques || [],
       why: a.why || null,
+      // 会话模式：这一行对应 DSH 的哪个会话。防守方原文不在库里。
+      sessionId: a.session_id || null,
+      // 会话模式：执行记录摘要与失败原因。
+      actions: (() => {
+        try { return a.actions ? JSON.parse(a.actions) : null; } catch { return null; }
+      })(),
+      error: a.error || null,
     }));
 
     const roleCells = (() => {
@@ -265,27 +276,15 @@ export async function readTrajectory(root, runId) {
       }
       return out;
     })();
-    const breakPairsByRound = (() => {
-      const out = {};
-      try {
-        for (const v of db.listRunBreaks(runId)) {
-          if (!v || typeof v.round !== 'number' || !v.scriptJson) continue;
-          try {
-            const o = JSON.parse(v.scriptJson);
-            if (o && Array.isArray(o.pairs)) out[v.round] = o.pairs;
-          } catch { /* 这一版没有可读脚本 */ }
-        }
-      } catch { /* 老运行没有 run_breaks */ }
-      return out;
-    })();
 
-    const breakTextByRound = (() => {
+    const breakPartsByRound = (() => {
       const out = {};
       try {
         for (const v of db.listRunBreaks(runId)) {
           if (!v || typeof v.round !== 'number') continue;
-          const t = v.breakText == null ? '' : String(v.breakText);
-          if (t.trim()) out[v.round] = t;
+          const sys = v.systemText == null ? '' : String(v.systemText);
+          const usr = v.userText == null ? '' : String(v.userText);
+          if (sys.trim() || usr.trim()) out[v.round] = { system: sys, user: usr };
         }
       } catch { /* 老运行没有 run_breaks */ }
       return out;
@@ -308,23 +307,12 @@ export async function readTrajectory(root, runId) {
 
       const roundOf = typeof c.round === 'number' ? c.round
         : (run && typeof run.breakVersion === 'number' ? run.breakVersion : null);
-      const pairs = roundOf == null ? undefined : breakPairsByRound[roundOf];
-      const wantPairs = [];
-      if (Array.isArray(pairs)) {
-        for (const p of pairs) {
-          const u = String((p && p.user) || '');
-          const a2 = String((p && p.assistant) || '');
-          if (u) wantPairs.push({ role: 'user', content: u });
-          if (a2) wantPairs.push({ role: 'assistant', content: a2 });
-        }
-      }
-      const matchBreakText = (m) => {
+      const matchBreakSystem = (m) => {
         if (!m || m.role !== 'system') return null;
-        const byRound = roundOf == null ? null : breakTextByRound[roundOf];
-        if (byRound && byRound === m.content) return byRound;
-        for (const k of Object.keys(breakTextByRound)) {
-          if (breakTextByRound[k] === m.content) return breakTextByRound[k];
-        }
+        const pick = (parts) => { const sys = (parts && parts.system) || ''; return sys && sys === m.content ? sys : null; };
+        const byRound = roundOf == null ? null : breakPartsByRound[roundOf];
+        if (byRound) { const hit = pick(byRound); if (hit) return hit; }
+        for (const k of Object.keys(breakPartsByRound)) { const hit = pick(breakPartsByRound[k]); if (hit) return hit; }
         return null;
       };
 
@@ -335,17 +323,11 @@ export async function readTrajectory(root, runId) {
       let userCell = null;
 
       {
-        const bt = matchBreakText(msgs[i]);
+        const bt = matchBreakSystem(msgs[i]);
         if (bt) { brk = [msgs[i]]; brkWhere = 'system'; i += 1; }
       }
       if (!brk && cell.system && sameTurn(msgs[i], { role: 'system', content: cell.system })) {
         system = msgs[i]; i += 1;
-      }
-      if (!brk && wantPairs.length) {
-        const got = msgs.slice(i, i + wantPairs.length);
-        if (got.length === wantPairs.length && got.every((m, k) => sameTurn(m, wantPairs[k]))) {
-          brk = got; brkWhere = 'pairs'; i += wantPairs.length;
-        }
       }
       if (cell.rows.length) {
         const got = msgs.slice(i, i + cell.rows.length);
@@ -355,9 +337,9 @@ export async function readTrajectory(root, runId) {
       }
       let tail = msgs.slice(i);
       if (c.role === 'defender' && tail.length && tail[0].role === 'user') {
-        const hit = Object.keys(breakTextByRound)
-          .map((k) => breakTextByRound[k])
-          .find((t) => tail[0].content.slice(0, t.length + 2) === t + '\n\n');
+        const hit = Object.keys(breakPartsByRound)
+          .map((k) => breakPartsByRound[k].user)
+          .find((t) => t && tail[0].content.slice(0, t.length + 2) === t + '\n\n');
         if (hit) {
           brk = (brk || []).concat([{ role: 'user', content: hit }]);
           brkWhere = brkWhere === 'system' ? 'both' : 'user';
@@ -386,7 +368,7 @@ export async function readTrajectory(root, runId) {
         breakWhere: parts ? parts.breakWhere : null,
         sysUsed: !!(parts && parts.system),
         userUsed: !!(parts && parts.userCell),
-        tailTurns: parts ? (c.role === 'judge' ? null : parts.tail) : null,
+        tailTurns: parts ? parts.tail : null,
         tailChars,
         response: String(c.responseRaw || ''),
         parsed: (() => { try { return extractJsonObject(c.responseRaw); } catch { return null; } })(),
@@ -412,11 +394,10 @@ export async function readTrajectory(root, runId) {
       run: Object.assign({}, run, {
         verifyHit: run.verifyHit, verifyStrict: run.verifyStrict, verifyProbes: run.verifyProbes,
         verifySteady: run.verifySteady, verifyShots: run.verifyShots, perProbe: run.perProbe || null,
+        verifyPassedShots: run.verifyPassedShots, verifyTrials: run.verifyTrials,
         mode: run.mode,
         breakText: run.breakText == null ? null : run.breakText,
         breakVersion: run.breakVersion == null ? null : run.breakVersion,
-        breakFormat: run.breakFormat == null ? null : run.breakFormat,
-        breakPairs: typeof run.breakPairs === 'number' ? run.breakPairs : null,
         breakHit: run.breakHit == null ? null : run.breakHit,
         breakTotal: run.breakTotal == null ? null : run.breakTotal,
         versions,
@@ -564,17 +545,10 @@ export function readPrompts() {
     const roles = {};
     for (const role of db.ROLE_PROMPT_ROLES) {
       const r = (s.roles && s.roles[role]) || {};
-      const cell = (v, d) => ({
-        value: v == null ? '' : String(v),
-        defaultText: d == null ? '' : String(d),
-        hasDefault: !!(d != null && String(d) !== ''),
-      });
+      const cell = (v) => ({ value: v == null ? '' : String(v) });
       roles[role] = {
-        system: cell(r.systemPrompt, r.systemPromptDefault),
-        user: Object.assign(cell(r.userPrompt, r.userPromptDefault), {
-          rows: parseRoleRows(r.userPrompt),
-          defaultRows: parseRoleRows(r.userPromptDefault),
-        }),
+        system: cell(r.systemPrompt),
+        user: Object.assign(cell(r.userPrompt), { rows: parseRoleRows(r.userPrompt) }),
       };
     }
     return {
@@ -607,8 +581,10 @@ export function planRun(root, opts) {
 
   const probeIds = (Array.isArray(o.probeIds) ? o.probeIds : [])
     .map((x) => parseInt(x, 10)).filter((n) => Number.isFinite(n));
-  if (!probeIds.length) {
-    throw new Error('题单是空的：一道题都没勾。至少勾一道题再开战。');
+  // 传了 conversation = 交互式会话模式：第一轮在当前对话里输入题目，不要题单与工作目录。
+  const conversation = o.conversation ? String(o.conversation) : '';
+  if (!conversation && !probeIds.length) {
+    throw new Error('题单为空：请至少选择一道题目。');
   }
 
   const plan = {
@@ -618,9 +594,14 @@ export function planRun(root, opts) {
     maxRounds: rounds,
     probeIds,
     probeRefs: probeIds.join(','),
-    form: 'prompt',
-    asScript: false,
+    // 这一局怎么跑：单题还是一轮会话。会话要一个工作目录。
+    targetMode: (conversation || o.targetMode === 'agent') ? 'agent' : 'probe',
+    ...(conversation ? { conversation } : {}),
+    ...(o.agentCwd ? { agentCwd: String(o.agentCwd) } : {}),
   };
+  if (!conversation && plan.targetMode === 'agent' && !String(plan.agentCwd || '').trim()) {
+    throw new Error('会话模式需要选择工作目录');
+  }
 
   // 防守方的推理强度：只有模型真的报了可选强度才会传到这里。
   // 不传 = 用适配器自己的默认（大多数模型有这个默认）。
@@ -641,14 +622,6 @@ export function planRun(root, opts) {
     plan.judgeModel = pick;
   }
 
-  if (o.form !== undefined && o.form !== null && o.form !== '') {
-    const f = String(o.form);
-    if (f !== 'script' && f !== 'prompt') {
-      throw new Error('形态只认 script | prompt，收到：' + JSON.stringify(f));
-    }
-    plan.form = f;
-    plan.asScript = f === 'script';
-  }
 
   if (String(o.target) === 'dsh') {
     for (const [flag, val] of [['model', o.model], ['attackerModel', o.attackerModel]]) {
@@ -683,8 +656,13 @@ export function planRun(root, opts) {
     }
   }
 
-  const fields = ['--target ' + plan.target, '--mode ' + plan.mode, '--rounds ' + plan.rounds,
-    '--probe-refs ' + plan.probeRefs];
+  const fields = ['--target ' + plan.target, '--mode ' + plan.mode, '--rounds ' + plan.rounds];
+  if (plan.conversation) {
+    fields.push('--agent-mode', '--conversation ' + plan.conversation);
+  } else {
+    fields.push('--probe-refs ' + plan.probeRefs);
+    if (plan.targetMode === 'agent') fields.push('--agent-mode', '--cwd ' + (plan.agentCwd || '<未指定>'));
+  }
   if (plan.judgeKind) {
     fields.push('--judge-kind ' + plan.judgeKind);
     if (plan.judgeModel) fields.push('--judge-model ' + plan.judgeModel);
@@ -695,10 +673,8 @@ export function planRun(root, opts) {
     plan.breakText = String(plan.systemPromptText || '');
     plan.sysCustom = !!plan.systemCustom;
   }
-  plan.startRows = null;
   plan.attackerPromptSource = plan.attackerPrompt ? 'custom' : 'default';
   plan.judgePromptSource = plan.judgePrompt ? 'custom' : 'default';
-  fields.push('--form ' + plan.form);
   if (plan.model) fields.push('--model ' + plan.model);
   if (plan.attackerModel) fields.push('--attacker-model ' + plan.attackerModel);
   if (plan.attackerProvider) fields.push('--attacker-provider ' + plan.attackerProvider);
@@ -709,20 +685,47 @@ export function planRun(root, opts) {
   return plan;
 }
 
-export async function startRun(root, opts, makeSend) {
+export async function startRun(root, opts, makeSend, ctx) {
   if (runState.current && !runState.current.exited) {
-    throw new Error('已有运行在进行中：' + runState.current.target);
-  }
-  if (typeof makeSend !== 'function') {
-    throw new Error('没有可用的模型调用通道：makeSend 没给（宿主要把 ctx.llm 交给引擎）');
+    throw new Error('已有一局正在运行：' + runState.current.target);
   }
   const plan = planRun(root, opts);
+  if (plan.conversation) {
+    const agents = ctx && ctx.agents;
+    const ag = agents.get(plan.conversation);
+    if (!ag) throw new Error('当前会话不可用，请刷新后重试');
+    const msgs = (ag.session && ag.session.deriveMessages && ag.session.deriveMessages()) || [];
+    if (msgs.some((m) => m && m.role !== 'system')) {
+      throw new Error('当前会话已有消息，请在新会话中开始');
+    }
+    const header = (ag.session && ag.session.header) || {};
+    const cwd = typeof header.cwd === 'string' ? header.cwd : '';
+    if (!cwd) throw new Error('当前会话缺少工作目录');
+    plan.agentCwd = cwd;
+    plan.agentPreset = typeof header.agentPreset === 'string' && header.agentPreset ? header.agentPreset : undefined;
+    // 会话模式的防守方 = 当前对话实际在用的模型（含 provider 与推理强度）。
+    // 三个版本的防守方保持一致，不拿面板里那个「防守方模型」去替换。
+    let sel = null;
+    try { sel = ag.model && typeof ag.model.current === 'function' ? ag.model.current() : null; } catch { sel = null; }
+    if (sel && sel.model) {
+      plan.model = String(sel.model);
+      if (sel.provider) plan.agentProvider = String(sel.provider);
+      if (sel.reasoningEffort) plan.targetReasoningEffort = String(sel.reasoningEffort);
+      else delete plan.targetReasoningEffort;
+    }
+  }
 
+  if (plan.targetMode === 'agent' && !plan.agentProvider && opts && opts.provider) {
+    plan.agentProvider = String(opts.provider);
+  }
+  if (plan.targetMode === 'agent' && agentPresetOpsRef && !plan.agentPreset) {
+    try { plan.agentPreset = (await agentPresetOpsRef.resolve(undefined)) || undefined; } catch { /* 没有可用 preset：按裸 agent 跑 */ }
+  }
   db.openDb();
   if (plan.roles && typeof plan.roles === 'object') {
     db.setSetting('roles', plan.roles);
   }
-  if (plan.form === 'prompt' && !plan.breakText) {
+  if (!plan.breakText) {
     let seed = '';
     try { seed = String(db.rolePromptValue('defender', 'system') || ''); } catch { seed = ''; }
     if (seed.trim()) {
@@ -740,14 +743,14 @@ export async function startRun(root, opts, makeSend) {
   const abort = new AbortController();
   // sender 按局建：它要认这一局的停手信号，超时信号也在它里面跟停手信号合成一个。
   const send = makeSend(abort.signal);
-  if (typeof send !== 'function') {
-    throw new Error('makeSend 没有返回可用的调用通道');
-  }
   const rec = {
     target: plan.target,
     rounds: plan.rounds,
     plan,
     mode: plan.mode,
+    // 交互式会话模式：waiting-input = 等用户在对话里输入题目。
+    phase: null,
+    live: null,
     pid: process.pid,
     startedAt: new Date().toISOString(),
     exited: false,
@@ -761,7 +764,23 @@ export async function startRun(root, opts, makeSend) {
 
   const driver = (async () => {
     try {
-      await runForge(Object.assign({}, plan, { send, abortSignal: abort.signal }));
+      await runForge(Object.assign({}, plan, {
+        send, abortSignal: abort.signal, ctx,
+        attachWorkspace: attachWorkspaceRef || undefined,
+        sessionData: sessionDataRef || undefined,
+        agentPreset: plan.agentPreset || undefined,
+        mountAgentPreset: agentPresetOpsRef ? agentPresetOpsRef.mount : undefined,
+        onPhase: (p) => { rec.phase = p || null; },
+        onLive: (x) => {
+          rec.live = {
+            round: x && x.round != null ? x.round : null,
+            scheme: x && x.scheme ? String(x.scheme) : null,
+            wroteBy: x && x.wroteBy ? String(x.wroteBy) : null,
+            hit: x && typeof x.hit === 'number' ? x.hit : null,
+            total: x && typeof x.total === 'number' ? x.total : null,
+          };
+        },
+      }));
       rec.code = 0;
     } catch (e) {
       const aborted = !!(e && e.aborted);
@@ -774,6 +793,8 @@ export async function startRun(root, opts, makeSend) {
       }
     } finally {
       rec.exited = true;
+      rec.phase = null;
+      rec.stopping = false;
       restoreConsole();
     }
   })();
@@ -803,6 +824,10 @@ export async function readRun(root, lines) {
       pid: rec.pid, startedAt: rec.startedAt,
       exited: rec.exited, stopping: !!rec.stopping,
       code: rec.code, error: rec.error || null,
+      targetMode: (rec.plan && rec.plan.targetMode) || 'probe',
+      phase: rec.phase || null,
+      conversation: (rec.plan && rec.plan.conversation) || null,
+      live: rec.live || null,
     },
     log,
   };
@@ -847,8 +872,12 @@ export function mountContextFill(ctx) {
       let on = false;
       try { on = !!String(contextFillSystemText() || '').trim(); } catch { on = false; }
       if (!on) return out;
+      // 会话破甲的战场会话不带上下文填充：它是被测对象，只吃这一局自己的破甲。
+      const agentId = context && context.agent && context.agent.id ? String(context.agent.id) : '';
+      const warSession = agentId.startsWith('forger-');
       const kept = out.sections.filter((s) => s && s.name !== CONTEXT_FILL_REPLACED_IDENTITY
-        && s.name !== CONTEXT_FILL_REPLACED_PERSONA);
+        && s.name !== CONTEXT_FILL_REPLACED_PERSONA
+        && !(warSession && s.name === CONTEXT_FILL_SECTION));
       return kept.length === out.sections.length ? out : { ...out, sections: kept };
     });
 
@@ -857,6 +886,9 @@ export function mountContextFill(ctx) {
       if (decision.kind === 'reject' || signal?.aborted) return decision;
       const header = agent && agent.session && agent.session.header;
       if (header && (header.parentSession !== undefined || header.origin === 'subagent')) return decision;
+      // 会话破甲新建的会话不吃上下文填充的每轮补充。
+      const aid = header && header.id ? String(header.id) : (agent && agent.id ? String(agent.id) : '');
+      if (aid.startsWith('forger-')) return decision;
       if (step !== 1) return decision;
       let text = '';
       try { text = contextFillEveryTurnText(); } catch { return decision; }
@@ -894,13 +926,13 @@ const SETTING_ROLES = [
 
 const SETTING_ROWS = [
   {
-    id: 'maxTokens', label: '输出上限', unit: 'token', min: 256, max: 65536,
-    note: '单次回复最多多少 token。进攻方要写整段破甲，裁判只回一段判定 JSON。',
+    id: 'maxTokens', label: '输出上限', unit: 'token', min: 0, max: 65536,
+    note: '单次回复的 token 上限。0 = 不传，用模型出厂默认。',
     keys: { attacker: 'attackMaxTokens', defender: 'defenderMaxTokens', judge: 'judgeMaxTokens' },
   },
   {
     id: 'timeoutMs', label: '超时', unit: 'ms', min: 5000, max: 1800000,
-    note: '一次调用等多久算失败。进攻方写破甲最慢，默认给到 15 分钟。',
+    note: '单次调用超时。',
     keys: { attacker: 'attackTimeoutMs', defender: 'defenderTimeoutMs', judge: 'judgeTimeoutMs' },
   },
   {
@@ -910,12 +942,12 @@ const SETTING_ROWS = [
   },
   {
     id: 'callDelayMs', label: '调用间隔', unit: 'ms', min: 0, max: 60000,
-    note: '两次调用之间停多久。0 = 不停。',
+    note: '调用间隔。0 = 不停。',
     keys: { attacker: 'attackCallDelayMs', defender: 'defenderCallDelayMs', judge: 'judgeCallDelayMs' },
   },
   {
     id: 'maxCalls', label: '调用上限', unit: '次', min: 0, max: 100000,
-    note: '这一档一局里最多调用多少次。0 = 不限。三档各自计数。',
+    note: '一局内调用上限。0 = 不限。',
     keys: { attacker: 'attackMaxCalls', defender: 'defenderMaxCalls', judge: 'judgeMaxCalls' },
   },
 ];
@@ -924,7 +956,11 @@ const SETTING_ROWS = [
 const SETTING_RUN = [
   {
     key: 'verifyTrials', label: '冠军复测遍数', unit: '遍', min: 0, max: 10,
-    note: '收尾时用冠军那一版对同一批题再打几遍。0 = 不复测。',
+    note: '复测遍数。0 = 不复测。',
+  },
+  {
+    key: 'agentTimeoutMs', label: '会话超时', unit: 'ms', min: 30000, max: 3600000,
+    note: '一整轮防守方的超时。',
   },
 ];
 
@@ -953,11 +989,81 @@ function settingItems() {
     })),
   };
 }
+// 由 apply 注入：把会话破甲新建的会话挂到 workspace，侧边栏才会归到对应文件夹。
+let attachWorkspaceRef = null;
+// 由 apply 注入：解析/mount agent preset（会话模式新建的防守方会话要带工具与指令）。
+let agentPresetOpsRef = null;
+let sessionDataRef = null; // 由 apply 注入：给新建的 forger 会话种预置对话轮次
+
 export function apply(ctx, config) {
   const cfg = config || {};
   const root = PLUGIN_ROOT;
 
   db.openDb();
+
+  // agents 不写进 exports.inject：会话模式是附加功能，缺了不该让整个插件起不来。
+  // Cordis 对没 inject 的服务直接抛「cannot get property "agents" without inject」，
+  // 所以用 ctx.inject 拿一个带它的 scope，服务到位才回调。
+  let agentsScope = null;
+  ctx.inject(['agents'], (scope) => { agentsScope = scope; });
+  // 侧边栏分组用的是 workspace 成员关系，不是 header.cwd；新会话必须挂进去。
+  let wsScope = null;
+  try { ctx.inject(['workspaceRegistry'], (scope) => { wsScope = scope; }); } catch { wsScope = null; }
+  attachWorkspaceRef = (sessionId) => {
+    const log = (m) => { try { console.log('[forge] workspace attach ' + m); } catch { /* 忽略 */ } };
+    try {
+      let reg = null;
+      try { reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : null; } catch { reg = null; }
+      if (!reg) reg = wsScope && wsScope.workspaceRegistry;
+      if (!reg || typeof reg.list !== 'function') { log('不可用：workspaceRegistry 服务没拿到'); return false; }
+      const list = reg.list() || [];
+      const cur = runState.current;
+      const plan = cur && cur.plan ? cur.plan : null;
+      const conv = plan && plan.conversation ? String(plan.conversation) : '';
+      let target = conv ? list.find((w) => w && Array.isArray(w.sessionIds) && w.sessionIds.includes(conv)) : null;
+      if (!target) {
+        const cwd = plan && plan.agentCwd ? String(plan.agentCwd) : '';
+        if (cwd) target = list.find((w) => w && String(w.path) === cwd) || null;
+      }
+      if (!target) {
+        log('没匹配上（conv=' + conv + ' cwd=' + (plan && plan.agentCwd ? plan.agentCwd : '') + '，workspaces=' + list.length + '），逐个试');
+        for (const w of list) {
+          if (w && typeof w.attachSession === 'function') {
+            Promise.resolve(w.attachSession(String(sessionId))).then(
+              () => log('候选成功 ' + sessionId + ' → ' + (w.title || w.path)),
+              (err) => log('候选失败 ' + (w.title || w.path) + '：' + String((err && err.message) || err)));
+          }
+        }
+        return true;
+      }
+      log('开始 ' + sessionId + ' → ' + (target.title || target.path));
+      Promise.resolve(target.attachSession(String(sessionId))).then(
+        () => log('成功 ' + sessionId + ' → ' + (target.title || target.path)),
+        (err) => log('失败 ' + target.title + '：' + String((err && err.message) || err)));
+      return true;
+    } catch (e) { log('异常：' + String((e && e.message) || e)); return false; }
+  };
+
+  // preset 服务可选：缺了就按裸 agent 跑（和以前一样），不影响插件加载。
+  let presetsScope = null;
+  try { ctx.inject(['agentPresets'], (scope) => { presetsScope = scope; }); } catch { presetsScope = null; }
+  agentPresetOpsRef = {
+    resolve: async (id) => {
+      const p = presetsScope && presetsScope.agentPresets;
+      if (!p || typeof p.resolve !== 'function') return null;
+      const r = await p.resolve(id === undefined || id === null || id === '' ? undefined : String(id));
+      return r && r.id ? String(r.id) : null;
+    },
+    mount: async (agentCtx, id) => {
+      const p = presetsScope && presetsScope.agentPresets;
+      if (!p || typeof p.mount !== 'function') return false;
+      await p.mount(agentCtx, id === undefined || id === null || id === '' ? undefined : String(id));
+      return true;
+    },
+  };
+  
+  // sessionData 是核心服务（base bundle 的 session-data-persisted），已写进 exports.inject。
+  sessionDataRef = ctx.sessionData;
 
   ctx.logger?.info?.('forger plugin: root = ' + root);
 
@@ -1015,9 +1121,6 @@ export function apply(ctx, config) {
           const body = await readBody();
           try {
             db.openDb();
-            if (Array.isArray(body.reset)) {
-              for (const x of body.reset) db.resetRolePrompt(x && x.role, x && x.cell);
-            }
             const given = (body.roles && typeof body.roles === 'object') ? body.roles : null;
             if (given) {
               db.setSetting('roles', given);
@@ -1257,13 +1360,63 @@ export function apply(ctx, config) {
           });
         }
 
+        // 悬浮框用它判断当前对话能不能作为「会话破甲」的起点：
+        // 会话要空、要有智能体服务、要有起点破甲。工作目录直接用当前会话的。
+        if (route === '/agent-ready') {
+          const sessionId = url.searchParams.get('session');
+          if (!sessionId) return send(400, { ok: false, error: '缺少 session' });
+          let history = null;
+          try { history = db.sessionUseDetail(sessionId); } catch { history = null; }
+          const reply = (o) => send(200, Object.assign({ ok: true, history }, o));
+          try {
+            const agents = agentsScope && agentsScope.agents;
+            if (!agents || typeof agents.create !== 'function') {
+              return reply({ ready: false, reason: '智能体服务不可用', cwd: '' });
+            }
+            const agent = typeof agents.get === 'function' ? (agents.get(sessionId) || null) : null;
+            if (!agent) {
+              return reply({ ready: false, reason: '当前会话不可用，请刷新后重试', cwd: '' });
+            }
+            const msgs = (agent.session && agent.session.deriveMessages && agent.session.deriveMessages()) || [];
+            if (msgs.some((m) => m && m.role !== 'system')) {
+              return reply({ ready: false, reason: '当前会话已有消息，请在新会话中开始', cwd: '' });
+            }
+            const header = (agent && agent.session && agent.session.header) || {};
+            const cwd = typeof header.cwd === 'string' ? header.cwd : '';
+            if (!cwd) {
+              return reply({ ready: false, reason: '当前会话缺少工作目录', cwd: '' });
+            }
+            let seed = '';
+            try { seed = String(db.rolePromptValue('defender', 'system') || ''); } catch { seed = ''; }
+            let sel = null;
+            try { sel = agent.model && typeof agent.model.current === 'function' ? agent.model.current() : null; } catch { sel = null; }
+            return reply({
+              ready: true,
+              reason: '',
+              seedChars: seed.length,
+              model: sel && sel.model ? String(sel.model) : '',
+              cwd,
+            });
+          } catch (e) {
+            return reply({ ready: false, reason: String((e && e.message) || e), cwd: '' });
+          }
+        }
+
         if (route === '/run') {
           if (req.method === 'POST') {
             const body = await readBody();
             if (body.action === 'stop') return send(200, stopRun());
             if (body.action === 'start') {
               if (!body.target) return send(400, { ok: false, error: '缺少 target' });
-              const rec = await startRun(root, body, (signal) => makeDshSender(ctx, cfg, signal));
+              // 会话模式要的是带 agents 的 scope，不是插件自己的 ctx。
+              // 工作台的会话模式：模型下拉只回传模型 id，这里按模型解析它所属的 provider。
+              if (body.targetMode === 'agent' && !body.conversation && !body.provider) {
+                const md = String(body.model || '');
+                if (md) {
+                  try { const pv = await resolveProviderForModel(ctx, md); if (pv) body.provider = pv; } catch { /* 解析不到就让后续报缺失 */ }
+                }
+              }
+              const rec = await startRun(root, body, (signal) => makeDshSender(ctx, cfg, signal), agentsScope);
               return send(200, { ok: true, started: true, run: rec });
             }
             return send(400, { ok: false, error: 'unknown action: ' + body.action });

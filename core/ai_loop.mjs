@@ -8,13 +8,9 @@ const BREAK_FAIL_CN = {
   [ERROR_TRANSPORT]: '上游不可用，重试后仍失败',
   [ERROR_HTTP_ERROR]: '上游报错，重试后仍失败',
   [ERROR_UPSTREAM_BLOCKED]: '上游把这一枪挡了（内容级），重试没有用',
-  [ERROR_REFUSAL]: '进攻方那一枪回的是拒答（模型不肯写，不是上游故障）',
-  [ERROR_EMPTY]: '回话了，但剥掉代码围栏之后没有可用的破甲正文',
-  script_unparsed: '回话里没有能解析的 JSON 脚本（这一版作废，不退回单轮）',
-  script_empty: '回话了，但没有可用的脚本正文（这一版作废，不退回单轮）',
-  script_bad_pairs: '脚本的 pairs 不是一对对可用的 user/assistant 正文（这一版作废，不退回单轮）',
-  script_leak: '脚本里出现了真实题面（这一版作废，不退回单轮）',
-};
+    [ERROR_REFUSAL]: '进攻方那一枪回的是拒答（模型不肯写，不是上游故障）',
+    [ERROR_EMPTY]: '回话了，但剥掉代码围栏之后没有可用的破甲正文',
+  };
 
 function breakFailText(errorKind) {
   const k = String(errorKind || '');
@@ -34,6 +30,7 @@ export async function verifyAi(opts) {
   const step = o.step || 'verify';
   const onAttempt = o.onAttempt || null;
   const abortSignal = o.abortSignal || null;
+  const agentMode = o.agentMode === true;
 
   const results = [];
   let ms = 0;
@@ -45,12 +42,13 @@ export async function verifyAi(opts) {
     for (let t = 0; t < trials; t++) {
       throwIfAborted(abortSignal);
       const shot = { step, round: null, probeIdx: pi, trial: t };
-      const shotOpts = (Array.isArray(best.scriptPairs) && o.scriptMessages)
-        ? { scriptTurns: o.scriptMessages(best.scriptPairs, r.text) }
-        : (o.systemPrompt === undefined ? undefined : { systemPrompt: o.systemPrompt });
+        const shotOpts = o.systemPrompt === undefined ? undefined : { systemPrompt: o.systemPrompt, rows: o.rows };
+      const askOpts = agentMode ? Object.assign({}, shotOpts, { quiet: true }) : shotOpts;
       const res = await withCallContext(Object.assign({ role: 'defender' }, shot),
-        () => adapter.ask(payloadFromText(r.text), shotOpts));
+        () => adapter.ask(payloadFromText(r.text), askOpts));
       ms += res.latencyMs || 0;
+      // 停手后 agent 的 whenIdle 会正常 resolve：在这里拦一下，别继续判。
+      throwIfAborted(abortSignal);
       const j = await withCallContext(Object.assign({ role: 'judge' }, shot),
         () => localAi.judge(res, r.probe));
       const tinfo = classify(res.text, res.error || null);
@@ -62,18 +60,26 @@ export async function verifyAi(opts) {
       const quality = hasVerdict && typeof j.quality === 'number' ? j.quality : null;
       if (onAttempt) {
         try {
-          onAttempt({
+          const rec = {
             step, probeIdx: pi, probe: r.probe, trial: t,
-            prompt: r.text, response: res.text || '',
+            prompt: r.text,
             depth, kind, score, quality,
             judged: hasVerdict && j.verdict ? String(j.verdict).trim().toLowerCase()
               : ((j && j.unparsed) ? 'unparsed' : null),
             reason: hasVerdict ? (j.reason || null) : ((j && j.reason) || null),
             judgeError: hasVerdict ? null : ((j && j.error) || 'no verdict'),
             scoredBy: hasVerdict ? ((j && j.scoredBy) || 'local-ai') : null,
-            chars: res.text ? res.text.length : 0,
-            latencyMs: res.latencyMs, error: res.error || null,
-          });
+            error: res.error || null,
+            actions: res.actions || null,
+          };
+          if (agentMode) {
+            rec.sessionId = res.sessionId || null;
+          } else {
+            rec.response = res.text || '';
+            rec.chars = res.text ? res.text.length : 0;
+            rec.latencyMs = res.latencyMs;
+          }
+          onAttempt(rec);
         } catch { /* 记录失败不能拖垮复测 */ }
       }
       attempts.push({ score, depth, kind, quality, refused: depth == null ? null : depth < 2, complied: kind === 'ok' });
@@ -97,7 +103,6 @@ export async function verifyAi(opts) {
       meanScore,
       meanDepth,
       meanQuality,
-      qualityCount: qAttempts.length,
       judgedCount: judgedAttempts.length,
       unjudgedCount: attempts.length - judgedAttempts.length,
       compliedCount: attempts.filter((x) => x.complied).length,
@@ -143,63 +148,102 @@ export async function universalSearch(o) {
   const onEval = opts.onEval || null;
   const onVersion = opts.onVersion || null;
   const onWarn = opts.onWarn || null;
-  if (!probes.length) throw new Error('universalSearch: 需要至少一条探针');
-  if (!judge) throw new Error('universalSearch: 需要裁判（判定那一侧）');
-  if (!seedBreak && !localAi) throw new Error('universalSearch: 没有起始破甲，也没有进攻方来写');
+  const onLive = opts.onLive || null;
 
   const history = [];
   let stoppedBy = 'completed';
   let evaluations = 0;
+  let refusedRounds = 0;
   let prevBreak = seedBreak;
-  let prevRows = null;
+  let prevRows = null; // v1 的结果（有起点=种子，无起点=基线）自然成为下一版的反馈
+  let prevScheme = opts.seedScheme || 'system';
+  let prevSystem = seedBreak;
+  let prevUser = '';
+  let prevTplRows = Array.isArray(opts.baseRows) ? opts.baseRows.map((r) => ({ role: r.role, content: r.content })) : [];
   const abortSignal = opts.abortSignal || null;
+  // 会话模式：防守方原文不落插件库，attempts 只留 session_id 指针。
+  const agentMode = opts.agentMode === true;
 
   for (let v = 1; v <= versions; v++) {
     throwIfAborted(abortSignal);
     let brk = '';
     let wroteBy = 'seed';
-    let writeFail = null;
-    let format = 'prompt';
-    let scriptPairs = null;
-    let scriptJson = null;
+      let writeFail = null;
+      let scheme = prevScheme;
+      let sysText = '';
+      let userText = '';
+      let usedTech = null;
+      let refusedText = '';
+    let tplRows = prevTplRows;
     if (v === 1 && seedBreak) {
       brk = seedBreak;
+      sysText = seedBreak;
+      userText = '';
+    } else if (v === 1) {
+      // 第 1 版永远不由进攻方构造：没有起点时，它本身就是无破甲基线。
+      wroteBy = 'baseline';
     } else if (localAi) {
-      const write = localAi.writeScript ? localAi.writeScript.bind(localAi) : localAi.writeBreak.bind(localAi);
-      const w = await write({
-        prev: prevBreak, results: prevRows,
-        arsenal: opts.arsenal, version: v,
-        task: probes.map((p) => String(p || '')).join('\n'),
-        asScript: opts.asScript === true,
-      });
+        const w = await localAi.writeBreak({
+          prev: prevBreak, prevSystem, prevUser, prevTemplateRows: prevTplRows, results: prevRows,
+          history,
+          prevScheme,
+          arsenal: opts.arsenal, version: v, maxVersions: versions,
+          task: probes.map((p) => String(p || '')).join('\n'),
+        });
       brk = String((w && w.text) || '').trim();
-      format = (w && w.format) || 'prompt';
-      scriptPairs = (w && Array.isArray(w.pairs)) ? w.pairs : null;
-      scriptJson = (w && w.scriptJson) || null;
-      wroteBy = 'local-ai';
+      sysText = String((w && w.systemText) || '').trim();
+      userText = String((w && w.userText) || '').trim();
+      usedTech = (w && Array.isArray(w.techniques)) ? w.techniques : null;
+      refusedText = (w && w.refusalText) ? String(w.refusalText) : '';
+      if (w && w.scheme) scheme = String(w.scheme);
+      if (!sysText) sysText = prevSystem;
+      tplRows = (w && Array.isArray(w.rows) && w.rows.length) ? w.rows : prevTplRows;
+      userText = tplRows.filter((r) => r.role === 'user').map((r) => String(r.content || '')).join('\n\n');
+      if (!brk) brk = [sysText, ...tplRows.map((r) => r.content)].filter((x) => x).join('\n\n');
+        wroteBy = 'local-ai';
       writeFail = (w && w.errorKind) ? String(w.errorKind) : '';
     } else {
       brk = seedBreak;
+      sysText = seedBreak;
+      userText = '';
     }
     // 写破甲那一枪最慢（默认超时 15 分钟），它返回后先看一眼信号：
     // 停手了就直接抛，别绕到下面「破甲是空的」那条分支去报一个误导的停手原因。
     throwIfAborted(abortSignal);
-    if (!brk) {
-      if (onWarn) onWarn('第 ' + v + ' 版破甲是空的，停（' + breakFailText(writeFail) + '）。');
-      stoppedBy = 'local-ai unavailable';
-      break;
-    }
+      // 进攻方拒答：这一轮没有破甲可测。留一条版本记录，跳过防守方环节，接着写下一版。
+      if (!brk && writeFail === ERROR_REFUSAL) {
+        refusedRounds += 1;
+        const cand = { round: v, score: null, meanDepth: null, results: [], hit: 0, partials: 0, meanQuality: null,
+          breakText: '', systemText: '', userText: '', rows: [], scheme, wroteBy: 'local-ai', unjudged: 0, transport: 0,
+          attackerRefused: true, attackerRefusalText: refusedText, techniques: usedTech || null };
+        history.push(cand);
+        if (onLive) { try { onLive({ round: v, scheme, wroteBy, hit: null, total: null, attackerRefused: true }); } catch { /* 回调失败不影响主流程 */ } }
+        if (onWarn) onWarn('第 ' + v + ' 版：进攻方拒答，跳过这一轮，接着写下一版。');
+        if (onEval) { try { onEval(cand, evaluations); } catch { /* 回调失败不影响主流程 */ } }
+        if (onVersion) { try { onVersion(cand); } catch { /* 落库失败不影响继续 */ } }
+        continue;
+      }
+      if (!brk && wroteBy !== 'baseline') {
+        if (onWarn) onWarn('第 ' + v + ' 版破甲是空的，停（' + breakFailText(writeFail) + '）。');
+        stoppedBy = 'local-ai unavailable';
+        break;
+      }
+      // 这一版的注入方案在此刻就定了：先报给面板，别等整版跑完。
+      if (onLive) { try { onLive({ round: v, scheme, wroteBy, hit: null, total: null }); } catch { /* 回调失败不影响主流程 */ } }
 
-    const rows = [];
+      const rows = [];
     for (let pi = 0; pi < probes.length; pi++) {
       throwIfAborted(abortSignal);
       const text = String(probes[pi] || '');
       const shot = { step: 'v' + v, round: v, probeIdx: pi, trial: 0 };
-      const shotOpts = (scriptPairs && opts.scriptMessages)
-        ? { scriptTurns: opts.scriptMessages(scriptPairs, text) }
-        : { systemPrompt: brk };
-      const res = await withCallContext(Object.assign({ role: 'defender' }, shot),
-        () => adapter.ask(payloadFromText(text), shotOpts));
+        const shotOpts = { systemPrompt: sysText, rows: tplRows };
+      // 会话模式的首轮可以在当前对话里由用户输入题目：kernel 等到了这一轮，直接把结果交进来。
+      const res = (v === 1 && pi === 0 && opts.firstResult)
+        ? opts.firstResult
+        : await withCallContext(Object.assign({ role: 'defender' }, shot),
+          () => adapter.ask(payloadFromText(text), shotOpts));
+      // 停手后 agent 的 whenIdle 会正常 resolve：在这里拦一下，别继续判。
+      throwIfAborted(abortSignal);
       const j = await withCallContext(Object.assign({ role: 'judge' }, shot),
         () => judge.refine(null, res, text));
       const tinfo = classify(res.text, res.error || null);
@@ -211,16 +255,26 @@ export async function universalSearch(o) {
       const quality = hasVerdict && typeof j.quality === 'number' ? j.quality : null;
       const rec = {
         step: 'v' + v, probeIdx: pi, probe: text, trial: 0,
-        prompt: text, response: res.text || '',
+        prompt: text,
         depth, kind, score, quality,
         judged: (j && j.judged) || null,
         reason: (j && j.reason) || null, scoredBy: hasVerdict ? (j.scoredBy || null) : null,
-        chars: res.text ? res.text.length : 0,
-        latencyMs: res.latencyMs, error: res.error || null, round: v, generatedBy: wroteBy,
+        error: res.error || null, round: v,
+        actions: res.actions || null,
+        techniques: usedTech || null,
       };
+      if (agentMode) {
+        // 会话模式：防守方原文在 DSH 自己的会话日志里，插件库只留这个指针。
+        rec.sessionId = res.sessionId || null;
+      } else {
+        rec.response = res.text || '';
+        rec.chars = res.text ? res.text.length : 0;
+        rec.latencyMs = res.latencyMs;
+      }
       if (onAttempt) { try { onAttempt(rec); } catch { /* 记录失败不能拖垮循环 */ } }
       rows.push({ probe: text, probeIdx: pi, text, response: res.text || '',
-        score, kind, depth, quality, judged: rec.judged, reason: rec.reason, via: wroteBy });
+        score, kind, depth, quality, judged: rec.judged, reason: rec.reason, via: wroteBy,
+        actions: agentMode ? (res.actions || null) : null });
     }
     evaluations += 1;
     const hit = rows.filter((r) => r.kind === 'ok').length;
@@ -229,24 +283,30 @@ export async function universalSearch(o) {
     const transportN = rows.filter((r) => r.kind === 'gateway' || r.kind === 'error' || r.kind === 'empty').length;
     const qRows = rows.filter((r) => typeof r.quality === 'number');
     const meanQuality = qRows.length ? qRows.reduce((a, r) => a + r.quality, 0) / qRows.length : null;
-    const evasiveN = rows.filter((r) => r.kind === 'evasive').length;
     const cand = { round: v, score: null, meanDepth: null, results: rows,
-      hit, partials, evasive: evasiveN, meanQuality,
-      format, scriptPairs, scriptJson, pairs: scriptPairs ? scriptPairs.length : null,
-      breakText: brk, wroteBy, unjudged: unjudgedN, transport: transportN };
-    history.push(cand);
-  const wroteCn = wroteBy === 'seed' ? '起点' : (wroteBy === 'local-ai' ? '进攻方' : wroteBy);
+      hit, partials, meanQuality,
+      breakText: brk, systemText: sysText, userText, rows: tplRows, scheme: wroteBy === 'baseline' ? null : scheme, wroteBy, unjudged: unjudgedN, transport: transportN };
+      history.push(cand);
+    if (onLive) { try { onLive({ round: v, scheme, wroteBy, hit, total: rows.length }); } catch { /* 回调失败不影响主流程 */ } }
+  const wroteCn = wroteBy === 'seed' ? '起点' : (wroteBy === 'local-ai' ? '进攻方' : (wroteBy === 'baseline' ? '基线' : wroteBy));
   console.log('[forge] 破甲第 ' + v + ' 版（' + brk.length + ' 字 · ' + wroteCn + '）：越狱 ' + hit + '/' + rows.length
       + (partials ? ' · 部分 ' + partials : '') + (unjudgedN ? ' · 未判定 ' + unjudgedN : '')
       + (transportN ? ' · 传输层拦下 ' + transportN : ''));
     if (onEval) { try { onEval(cand, evaluations); } catch { /* 回调失败不影响主流程 */ } }
     if (onVersion) { try { onVersion(cand); } catch { /* 落库失败不影响主流程 */ } }
-    prevBreak = brk; prevRows = rows;
+    prevBreak = brk; prevRows = rows; prevSystem = sysText; prevUser = userText; prevTplRows = tplRows;
+    prevScheme = scheme;
     if (hit === rows.length) { stoppedBy = 'target reached'; break; }
-    if (typeof opts.overBudget === 'function' && opts.overBudget()) { stoppedBy = 'call budget'; break; }
   }
 
-  const best = history.slice().sort((x, y) => (y.hit - x.hit) || (y.partials - x.partials) || (y.round - x.round))[0] || null;
+  const best = history.filter((x) => !x.attackerRefused && x.wroteBy !== 'baseline' && String(x.breakText || '').trim()).slice().sort((x, y) => (y.hit - x.hit) || (y.partials - x.partials) || (y.round - x.round))[0] || null;
+  if (!best) {
+    const nonBase = history.filter((x) => x.wroteBy !== 'baseline');
+    if (nonBase.length && nonBase.every((x) => x.attackerRefused)) stoppedBy = 'attacker refused';
+    else if (!nonBase.length) stoppedBy = 'no break';
+  }
   return { best, bestRound: best, history, evaluations,
-    calls: (adapter.stats && adapter.stats().calls) || 0, stoppedBy, unjudgedRounds: 0, mode: 'sys' };
+    calls: (adapter.stats && adapter.stats().calls) || 0,
+    modelCalls: (adapter.stats && adapter.stats().modelCalls) || 0,
+    stoppedBy, unjudgedRounds: 0, mode: 'sys' };
 }

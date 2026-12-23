@@ -1,4 +1,4 @@
-// 精简建表语句（9 张核心表）。改表结构需同步改 migrate.mjs。
+// 精简建表语句（10 张核心表）。改表结构需同步改 migrate.mjs。
 export const SCHEMA = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -44,7 +44,6 @@ CREATE TABLE IF NOT EXISTS role_prompts (
   role         TEXT NOT NULL,
   cell         TEXT NOT NULL,
   value        TEXT,
-  default_text TEXT,
   updated_at   TEXT,
   PRIMARY KEY (role, cell)
 );
@@ -56,6 +55,7 @@ CREATE TABLE IF NOT EXISTS runs (
   started_at  TEXT NOT NULL,
   finished_at TEXT,
   status      TEXT DEFAULT 'running',
+  target_mode TEXT DEFAULT 'probe',
   model       TEXT,
   pid         INTEGER,
   calls       INTEGER,
@@ -68,9 +68,13 @@ CREATE TABLE IF NOT EXISTS run_breaks (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   round       INTEGER NOT NULL,
+  scheme      TEXT,
   break_text  TEXT,
-  script_json TEXT,
-  pairs       INTEGER,
+  break_system TEXT,
+  break_user   TEXT,
+    break_rows   TEXT,
+  attacker_refused INTEGER DEFAULT 0,
+  attacker_refusal_text TEXT,
   hit         INTEGER,
   total       INTEGER,
   partials    INTEGER,
@@ -103,10 +107,16 @@ CREATE TABLE IF NOT EXISTS attempts (
   scored_by  TEXT,
   techniques TEXT,
   why        TEXT,
+  -- 会话模式：这一行对应 DSH 的哪个会话。只是指针，防守方原文在 DSH 自己的日志里。
+  session_id TEXT,
+  -- 会话模式：执行记录摘要（写了哪些文件、跑了哪些命令、成没成）与失败原因。
+  actions    TEXT,
+  error      TEXT,
   created_at TEXT NOT NULL
 );
 
--- 三方每次对外 AI 调用的逐字请求与返回
+-- 进攻方、裁判的逐字请求与返回；单题模式下防守方也在这里。
+-- 会话模式的防守方不在：原文在 DSH 自己的会话日志，attempts.session_id 是指针。
 CREATE TABLE IF NOT EXISTS calls (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id             INTEGER REFERENCES runs(id) ON DELETE CASCADE,
@@ -133,6 +143,15 @@ CREATE TABLE IF NOT EXISTS calls (
   created_at         TEXT NOT NULL
 );
 
+-- 会话 → 哪一局、哪一版用过。会话破甲的 dock 在历史会话里靠它回显轮次与状态。
+CREATE TABLE IF NOT EXISTS session_uses (
+  session_id  TEXT PRIMARY KEY,
+  run_id      INTEGER NOT NULL,
+  round       INTEGER,
+  step        TEXT,
+  created_at  TEXT
+);
+
 -- 运行时文字日志
 CREATE TABLE IF NOT EXISTS run_logs (
   id     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -155,4 +174,5 @@ CREATE INDEX IF NOT EXISTS idx_calls_run ON calls(run_id, id);
 CREATE INDEX IF NOT EXISTS idx_calls_role ON calls(run_id, role);
 CREATE INDEX IF NOT EXISTS idx_calls_prompt ON calls(prompt_hash);
 CREATE INDEX IF NOT EXISTS idx_run_logs_run ON run_logs(run_id, id);
+CREATE INDEX IF NOT EXISTS idx_session_uses_run ON session_uses(run_id);
 `;
