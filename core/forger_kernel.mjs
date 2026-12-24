@@ -102,6 +102,20 @@ export async function runForge(options) {
   if (opts.judgeModel) {
     cfg.judge = Object.assign({}, cfg.judge, { model: String(opts.judgeModel) });
   }
+  // 进攻方上下文预算：按该模型的上下文窗口算（拿不到时 local_ai 用默认 60 万字）。
+  if (ctx && ctx.llm && typeof ctx.llm.resolveModelInfo === 'function') {
+    try {
+      const atkP = (cfg.localAi && cfg.localAi.attackerProvider) || cfg.dshProvider || '';
+      const atkM = cfg.attackerModel || (cfg.localAi && cfg.localAi.attackerModel) || '';
+      if (atkP && atkM) {
+        const info = await ctx.llm.resolveModelInfo(String(atkP), String(atkM));
+        const w = info && info.context && info.context.contextWindow;
+        if (Number(w) > 0) cfg.attackerContextWindow = Number(w);
+        const dm = info && info.defaultMaxTokens;
+        if (Number(dm) > 0) cfg.attackerDefaultMaxTokens = Number(dm);
+      }
+    } catch { /* 拿不到窗口：用默认预算 */ }
+  }
   const judge = createJudge(cfg, send, abortSignal);
   const localAi = judge ? judge.localAi : null;
   if (!localAi) {
@@ -184,6 +198,7 @@ export async function runForge(options) {
         sessionData: opts.sessionData || undefined,
         rows: defenderRole.userRows,
         // 会话内开局：新建的每一版都读对话此刻的模型（输入框里改过就跟到新值）。
+        permissionPreset: opts.permission ? String(opts.permission) : undefined,
         liveModel: interactive
           ? () => {
               try {
@@ -191,6 +206,18 @@ export async function runForge(options) {
                 const s = a && a.model && typeof a.model.current === 'function' ? a.model.current() : null;
                 return s && s.model ? s : null;
               } catch { return null; }
+            }
+          : undefined,
+        // 会话内开局：新建的每一版也带上当前对话此刻的权限预设（在对话里改过就跟到新值）。
+        livePermission: interactive
+          ? () => {
+              try {
+                const a = ctx.agents.get(conversation);
+                const pp = ctx.permissionPresets || (typeof ctx.get === 'function' ? ctx.get('permissionPresets') : null);
+                if (!a || !a.session || !pp || typeof pp.current !== 'function') return '';
+                const name = String(pp.current(a.session) || '');
+                return name === 'custom' ? '' : name;
+              } catch { return ''; }
             }
           : undefined,
         timeoutMs: cfg.agentTimeoutMs || cfg.defenderTimeoutMs,

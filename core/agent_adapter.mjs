@@ -380,6 +380,16 @@ export function createAgentAdapter(ctx, o) {
           });
           sessionId = opened.sessionId;
           handle = opened.handle;
+          // 把当前对话的权限预设（沙箱模式 + 审批策略）带进这个新建的 forger 会话。
+          try {
+            const pp = ctx.permissionPresets || (typeof ctx.get === 'function' ? ctx.get('permissionPresets') : null);
+            const wantPreset = (typeof opts.livePermission === 'function' ? String(opts.livePermission() || '') : '') || (opts.permissionPreset ? String(opts.permissionPreset) : '');
+            if (pp && wantPreset && handle && handle.agent && handle.agent.session && typeof pp.set === 'function') {
+              let cur = '';
+              try { cur = String(pp.current(handle.agent.session) || ''); } catch { /* 读不到就照设 */ }
+              if (cur !== wantPreset) pp.set(handle.agent.session, wantPreset);
+            }
+          } catch { /* 权限没跟过来就按 DSH 默认 */ }
         if (runSignal && runSignal.aborted) {
           try { handle.agent.cancel({ kind: 'user' }); } catch { /* 已经停了 */ }
           return {

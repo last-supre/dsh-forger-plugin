@@ -17,7 +17,7 @@ export const API_PREFIX = '/forger-api';
 
 export const name = 'forger-plugin';
 
-export const inject = ['webServer', 'llm', 'systemPrompt', 'sessionData'];
+export const inject = ['webServer', 'llm', 'systemPrompt', 'sessionData', 'permissionPresets'];
 
 export const CONTEXT_FILL_INJECT = ['systemPrompt', 'agents', 'sessionProjections'];
 
@@ -611,6 +611,15 @@ export function planRun(root, opts) {
       throw new Error('推理强度名不合法（只允许字母数字和 . _ -）：' + JSON.stringify(eff));
     }
     plan.targetReasoningEffort = eff;
+  }
+
+  // 会话模式的权限预设（沙箱 + 审批）；新建 forger 会话时会 set 上。
+  if (o.permission != null && String(o.permission).trim()) {
+    const perm = String(o.permission).trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(perm)) {
+      throw new Error('权限预设名不合法：' + JSON.stringify(perm));
+    }
+    plan.permission = perm;
   }
 
   if (o.judge != null && o.judge !== '') {
@@ -1251,6 +1260,21 @@ export function apply(ctx, config) {
             out.push({ provider: p.id, name: p.name || p.id, models: ms, resolved });
           }
           return send(200, { ok: true, providers: out });
+        }
+        if (route === '/v1/permission') {
+          try {
+            const pp = ctx.permissionPresets || (typeof ctx.get === 'function' ? ctx.get('permissionPresets') : null);
+            if (!pp || typeof pp.catalog !== 'function') return send(200, { ok: true, options: [], defaultPreset: null });
+            const c = pp.catalog() || {};
+            const options = (Array.isArray(c.options) ? c.options : []).map((o) => ({
+              id: String(o.value !== undefined ? o.value : (o.id !== undefined ? o.id : '')),
+              label: String(o.name || o.label || o.value || o.id || ''),
+              ...(o.description ? { description: String(o.description) } : {}),
+            })).filter((o) => o.id);
+            return send(200, { ok: true, options, defaultPreset: c.defaultPreset == null ? null : String(c.defaultPreset) });
+          } catch (e) {
+            return send(200, { ok: false, options: [], defaultPreset: null, error: String((e && e.message) || e) });
+          }
         }
         if (route === '/v1/models') {
           let providers = [];

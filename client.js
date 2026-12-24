@@ -2203,6 +2203,11 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			const noProbe = selProbes.length === 0;
 			const shots = roundsN * Math.max(1, selProbes.length);
 			const isAgentPlan = (plan.targetMode || "probe") === "agent";
+			const permCatalog = (dsh && dsh.permission && Array.isArray(dsh.permission.options)) ? dsh.permission.options : [];
+			const permOptions = permCatalog.map((o) => ({ id: String(o.id), label: String(o.label || o.id), note: o.description ? String(o.description) : "" }));
+			const permDefault = (dsh && dsh.permission && dsh.permission.defaultPreset) ? String(dsh.permission.defaultPreset) : "";
+			const permPick = (plan.permission && permOptions.some((o) => o.id === plan.permission))
+				? plan.permission : (permOptions.some((o) => o.id === permDefault) ? permDefault : (permOptions[0] ? permOptions[0].id : ""));
 			const runBusy = !!(cs.phase && PHASE_BUSY(cs.phase));
 			const cwdMissing = isAgentPlan && !String(plan.agentCwd || "").trim();
 			const sessionsMain = selProbes.length * roundsN;
@@ -2243,6 +2248,16 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 									h("span", { className: "fg-cwd-path" + (plan.agentCwd ? "" : " is-empty"), "data-agent-cwd": "1" }, plan.agentCwd || "选择工作目录…"),
 									h("span", { className: "fg-cwd-act" }, plan.agentCwd ? "更改" : "选择"))) : null,
 							plan.cwdNote && isAgentPlan ? h("span", { className: "fg-mrow-note fg-go-why", "data-agent-cwd-note": "1" }, plan.cwdNote) : null,
+							isAgentPlan && permOptions.length ? h("div", { className: "fg-mrow" },
+								h("span", { className: "fg-mrow-l" }, "权限"),
+								h("div", { className: "fg-mrow-c" },
+									h(Drop, {
+										id: "permission", value: permPick, disabled: cs.busy, listState: "ready", searchable: false,
+										open: cs.drop === "permission",
+										onToggle: () => cs.setDrop(cs.drop === "permission" ? null : "permission"),
+										onPick: (v) => { cs.setDrop(null); planRemember("permission", v); setPlan(Object.assign({}, plan, { permission: v })); },
+										options: permOptions,
+									}))) : null,
 							h("div", { className: "fg-mrow" },
 								h("span", { className: "fg-mrow-l", title: "版数范围 1–1000" }, "版数"),
 								h("div", { className: "fg-mrow-c" },
@@ -2321,6 +2336,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 								cs.act("start", startPayload({
 									model: defModel, attackerModel: atkModel, judge: judgeModel,
 									targetReasoningEffort: effPick || undefined,
+					permission: permPick || undefined,
 									systemCustom: !!rpVal("defender", "system").trim(),
 									roles: plan.roles, roleRows: plan.rows,
 									rounds: roundsN,
@@ -3253,10 +3269,12 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			const jdg = e.judge !== undefined ? String(e.judge || "") : saved("judge");
 			const eff = e.targetReasoningEffort !== undefined
 				? String(e.targetReasoningEffort || "") : saved("targetReasoningEffort");
+			const perm = e.permission !== undefined ? String(e.permission || "") : saved("permission");
 			if (model) out.model = model;
 			if (atk) out.attackerModel = atk;
 			if (jdg) out.judge = jdg;
 			if (eff) out.targetReasoningEffort = eff;
+			if (perm) out.permission = perm;
 			if (e.agentCwd) out.agentCwd = String(e.agentCwd);
 			if (e.conversation) out.conversation = String(e.conversation);
 			if (e.roles) out.roles = e.roles;
@@ -3326,6 +3344,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					model: String(planSaved("model", "")),
 					atkModel: String(planSaved("atkModel", "")),
 					targetMode: planSaved("targetMode", "probe") === "agent" ? "agent" : "probe",
+					permission: String(planSaved("permission", "")),
 					agentCwd: String(planSaved("agentCwd", "")),
 					roles: { attacker: { system: "" }, defender: { system: "" }, judge: { system: "" } },
 					rows: { attacker: [], defender: [], judge: [] },
@@ -3342,7 +3361,11 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 				finally { setLoading(false); }
 			}, []);
 			const loadModels = React.useCallback(async () => {
-				try { const m = await apiGet("/v1/models"); setDshApi(m); setDshErr(null); } catch (e) { setDshErr(String((e && e.message) || e)); }
+				try {
+					const m = await apiGet("/v1/models");
+					try { const pm = await apiGet("/v1/permission"); if (pm && pm.ok) m.permission = pm; } catch { /* 拿不到权限目录：不显示权限栏 */ }
+					setDshApi(m); setDshErr(null);
+				} catch (e) { setDshErr(String((e && e.message) || e)); }
 			}, []);
 			const loadBreaks = React.useCallback(async () => {
 				setBrk((s) => Object.assign({}, s, { busy: true, err: null }));
@@ -3362,7 +3385,10 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 
 			React.useEffect(() => {
 				let alive = true;
-				apiGet("/v1/models").then((m) => { if (alive) { setDshApi(m); setDshErr(null); } }).catch((e) => { if (alive) setDshErr(String((e && e.message) || e)); });
+				apiGet("/v1/models").then(async (m) => {
+					try { const pm = await apiGet("/v1/permission"); if (pm && pm.ok) m.permission = pm; } catch { /* 忽略 */ }
+					if (alive) { setDshApi(m); setDshErr(null); }
+				}).catch((e) => { if (alive) setDshErr(String((e && e.message) || e)); });
 				return () => { alive = false; };
 			}, []);
 			React.useEffect(() => {
