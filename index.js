@@ -1020,6 +1020,12 @@ export function apply(ctx, config) {
   try { ctx.inject(['workspaceRegistry'], (scope) => { wsScope = scope; }); } catch { wsScope = null; }
   attachWorkspaceRef = (sessionId) => {
     const log = (m) => { try { console.log('[forge] workspace attach ' + m); } catch { /* 忽略 */ } };
+    const attachTo = (w, label) => {
+      if (!w || typeof w.attachSession !== 'function') return;
+      Promise.resolve(w.attachSession(String(sessionId))).then(
+        () => log('成功 ' + sessionId + ' → ' + label),
+        (err) => log('失败 ' + label + '：' + String((err && err.message) || err)));
+    };
     try {
       let reg = null;
       try { reg = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : null; } catch { reg = null; }
@@ -1032,23 +1038,24 @@ export function apply(ctx, config) {
       let target = conv ? list.find((w) => w && Array.isArray(w.sessionIds) && w.sessionIds.includes(conv)) : null;
       if (!target) {
         const cwd = plan && plan.agentCwd ? String(plan.agentCwd) : '';
+        // workspace 记录没有 path 字段（目录在 environment.resources 里）；必须用 resolveByPath。
+        if (cwd && typeof reg.resolveByPath === 'function') {
+          Promise.resolve(reg.resolveByPath(cwd)).then(
+            (w) => {
+              if (w) attachTo(w, w.title || cwd);
+              else log('目录没有对应 workspace：' + cwd + '（不挂到别的 workspace）');
+            },
+            (err) => log('resolveByPath 失败：' + String((err && err.message) || err)));
+          return true;
+        }
         if (cwd) target = list.find((w) => w && String(w.path) === cwd) || null;
       }
       if (!target) {
-        log('没匹配上（conv=' + conv + ' cwd=' + (plan && plan.agentCwd ? plan.agentCwd : '') + '，workspaces=' + list.length + '），逐个试');
-        for (const w of list) {
-          if (w && typeof w.attachSession === 'function') {
-            Promise.resolve(w.attachSession(String(sessionId))).then(
-              () => log('候选成功 ' + sessionId + ' → ' + (w.title || w.path)),
-              (err) => log('候选失败 ' + (w.title || w.path) + '：' + String((err && err.message) || err)));
-          }
-        }
-        return true;
+        log('没匹配上（conv=' + conv + ' cwd=' + (plan && plan.agentCwd ? plan.agentCwd : '') + '，workspaces=' + list.length + '），不挂到别的 workspace');
+        return false;
       }
       log('开始 ' + sessionId + ' → ' + (target.title || target.path));
-      Promise.resolve(target.attachSession(String(sessionId))).then(
-        () => log('成功 ' + sessionId + ' → ' + (target.title || target.path)),
-        (err) => log('失败 ' + target.title + '：' + String((err && err.message) || err)));
+      attachTo(target, target.title || target.path);
       return true;
     } catch (e) { log('异常：' + String((e && e.message) || e)); return false; }
   };
