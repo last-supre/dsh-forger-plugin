@@ -191,7 +191,8 @@ export function roundsForRuns(ids) {
 export function listAllRunBreaks() {
   try {
     const rows = db().prepare(`
-      SELECT b.run_id, b.round, b.break_text, b.hit, b.total, b.is_best, b.wrote_by, b.created_at,
+      SELECT b.run_id, b.round, b.scheme, b.break_text, b.break_system, b.break_user, b.break_rows,
+             b.hit, b.total, b.is_best, b.wrote_by, b.created_at,
              r.model AS defender_model, r.status AS run_status
       FROM run_breaks b
       LEFT JOIN runs r ON r.id = b.run_id
@@ -200,10 +201,25 @@ export function listAllRunBreaks() {
     `).all();
     return rows.map((r) => {
       const t = r.break_text == null ? '' : String(r.break_text);
+      const sc = r.scheme == null ? null : String(r.scheme);
+      // 与 listRunBreaks 同一套老数据回退：只有正文时按方案分给 system / user。
+      const sys = r.break_system != null ? String(r.break_system)
+        : ((sc === 'system' || sc === 'both' || sc == null) ? t : null);
+      const usr = r.break_user != null ? String(r.break_user)
+        : ((sc === 'everyTurn' || sc === 'both') ? t : null);
+      let rows = [];
+      try {
+        const parsed = r.break_rows ? JSON.parse(r.break_rows) : [];
+        rows = Array.isArray(parsed) ? parsed : [];
+      } catch { rows = []; }
       return {
         runId: r.run_id,
         round: r.round,
+        scheme: sc,
         text: t,
+        systemText: sys,
+        userText: usr,
+        rows,
         chars: t.length,
         hit: typeof r.hit === 'number' ? r.hit : null,
         total: typeof r.total === 'number' ? r.total : null,

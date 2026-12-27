@@ -84,7 +84,7 @@
 3. 为三档各选一个模型（切换角色页签后选择对应角色那一档）。
 4. 在右侧选择模式（单题 / 会话）、版数（1–1000），并至少勾选一道题；会话模式还需选择一个工作目录，防守方 agent 就在那个目录里读写与执行。
 5. 点「开始对抗」，界面切到「历史与战报」，运行中可中止。
-6. 跑完后在战报里复制冠军破甲，或点「设为工作台起点」作为下一轮起点。会话模式下每题还有入口，点开就是那一轮完整的防守方会话（`本轮对话 ↗`）。
+6. 跑完后在战报里复制冠军破甲，或点「设为工作台起点」把该版 SYSTEM 和预置对话行一起填回工作台，作为下一轮起点。会话模式下每题还有入口，点开就是那一轮完整的防守方会话（`本轮对话 ↗`）。
 
 若要从已有稿子起跑，把它填进「防守方 · 系统级」；留空则由进攻方从第 1 版自己撰写。
 
@@ -95,7 +95,7 @@
 | 上下文填充 | 把战报里的破甲写进当前对话的上下文。默认关闭，保存后生效。 |
 | 会话破甲 | 在一个空对话里点「开始对抗」，破甲注入当前对话，你直接在输入框里输入题目。 |
 
-「会话破甲」的细节：第 1 版在当前对话里跑；从第 2 版起，每题新建一个会话继续测，战报汇总。有起点时取「防守方 · 系统级」；不填也行，首轮当作无破甲基线（只给进攻方当反馈，不算版本、不参与冠军）。会话破甲开始后，该对话的上下文填充会被接管、暂不生效。防守方模型跟随当前对话（含推理强度），不读工作台里的防守方模型；进攻方与裁判模型仍由工作台统一设置。
+「会话破甲」的细节：第 1 版在当前对话里跑；从第 2 版起，每题新建一个会话继续测，战报汇总。有起点时取「防守方 · 系统级」及其「预置对话」行；不填也行，首轮当作无破甲基线（只给进攻方当反馈，不算版本、不参与冠军）。会话破甲开始后，该对话的上下文填充会被接管、暂不生效。防守方模型跟随当前对话（含推理强度），不读工作台里的防守方模型；进攻方与裁判模型仍由工作台统一设置。
 
 ## 技术库
 
@@ -228,7 +228,7 @@ When the version budget is spent, the version with the most successful breaks be
 3. Pick a model for each of the three roles (switch role tabs to pick the model for that role).
 4. On the right, choose the mode (single probe / session) and version count (1–1000), and tick at least one probe. Session mode also needs a working directory — the defender agent reads, writes and runs there.
 5. Click **开始对抗**. The view switches to **历史与战报**; a run can be stopped while in progress.
-6. After the run, copy the champion break from the report, or click **设为工作台起点** to use it as the next run's starting point. In session mode each probe has an entry (`本轮对话 ↗`) that opens that defender session in full.
+6. After the run, copy the champion break from the report, or click **设为工作台起点** to put that version's SYSTEM text and preset dialogue rows back into the workbench as the next run's starting point. In session mode each probe has an entry (`本轮对话 ↗`) that opens that defender session in full.
 
 To start from an existing draft, put it in **防守方 · 系统级**; leave it empty and the attacker writes version 1 itself.
 

@@ -1574,13 +1574,27 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			}
 		}
 
+		function modelOptionValue(provider, id) { return String(provider || "") + String.fromCharCode(31) + String(id || ""); }
+		// 按 provider + 模型名找归属；历史保存的 provider 仍存在时优先用它。
+		function modelProviderFromCatalog(groups, modelId, preferred) {
+			const id = String(modelId || "");
+			const want = String(preferred || "");
+			const hits = [];
+			for (const g of (Array.isArray(groups) ? groups : [])) {
+				if (!g || !g.id || !Array.isArray(g.models)) continue;
+				if (g.models.some((m) => m && String(m.id) === id)) hits.push(String(g.id));
+			}
+			if (want && hits.includes(want)) return want;
+			return hits.length ? hits[0] : want;
+		}
 		function Drop(props) {
 			const id = props.id, value = props.value, disabled = props.disabled;
 			const listState = props.listState || "ready";
 			const blocked = listState !== "ready";
 			const open = props.open, onToggle = props.onToggle, onPick = props.onPick;
 			const options = Array.isArray(props.options) ? props.options : [];
-			const selIndex = options.findIndex((o) => o.id === value);
+			const optVal = (o) => (o && o.value !== undefined ? o.value : (o ? o.id : undefined));
+			const selIndex = options.findIndex((o) => optVal(o) === value);
 			const cur = selIndex >= 0 ? options[selIndex] : options[0];
 			const showSearch = props.searchable !== false && options.length > 6;
 			const [q, setQ] = React.useState("");
@@ -1619,7 +1633,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 				else if (e.key === "Enter") {
 					e.preventDefault();
 					const pick = shown[hi >= 0 && hi < shown.length ? hi : 0];
-					if (pick) onPick(pick.id);
+					if (pick) onPick(optVal(pick));
 				}
 			};
 			return h("div", { className: "fg-drop-wrap", "data-drop": id, ref: wrapRef, onKeyDown },
@@ -1660,8 +1674,8 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 								h("button", {
 									key: "b", type: "button",
 									title: o.id && o.label !== o.id ? o.label + " (" + o.id + ")" : (o.label || o.id),
-									className: "fg-drop-item" + (o.id === value || i === hi ? " is-sel" : ""),
-									onClick: () => onPick(o.id),
+									className: "fg-drop-item" + (optVal(o) === value || i === hi ? " is-sel" : ""),
+									onClick: () => onPick(optVal(o)),
 								},
 									h("span", { className: "fg-drop-l" }, o.label),
 									o.note ? h("span", { className: "fg-drop-n" }, o.note) : null)))
@@ -1986,10 +2000,15 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 				: [{ id: "", name: "", models: [{ id: (dsh && dsh.model) || "", label: (dsh && dsh.model) || "（未取到模型清单）", description: listState === "failed" ? "读取失败" : "读取中" }] }];
 			const options = groups.flatMap((g) => g.models.map((m) => ({
 				id: m.id, label: m.label || m.id, note: m.description, group: g.name,
+				provider: String(g.id || ""),
 			})));
 			const defModel = plan.model || (dsh && dsh.model) || options[0].id;
 			const atkModel = plan.atkModel || (dsh && dsh.model) || options[0].id;
 			const judgeModel = plan.judge || (dsh && dsh.model) || options[0].id;
+			// 进攻方的模型名和 provider 是两件事：同一个模型名在不同渠道下都可能出现。
+			const atkProvider = modelProviderFromCatalog(groups, atkModel, plan.atkProvider);
+			const atkOptions = options.map((o) => Object.assign({}, o, { value: modelOptionValue(o.provider, o.id) }));
+			const atkPickValue = modelOptionValue(atkProvider, atkModel);
 
 			const effMap = new Map();
 			for (const g of groups) {
@@ -2086,12 +2105,23 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 						h("div", { className: "fg-model-bar-l" },
 							h("span", { className: "fg-field-lbl" }, curMeta.name + "模型"),
 							h(Drop, {
-								id: modelKey, value: curModel, disabled: cs.busy,
+								id: modelKey, value: activeRole === "attacker" ? atkPickValue : curModel, disabled: cs.busy,
 								listState, failNote: dshErr, onRetry: cs.reloadModels,
 								open: cs.drop === modelKey,
 								onToggle: () => cs.setDrop(cs.drop === modelKey ? null : modelKey),
-								onPick: (v) => { cs.setDrop(null); planRemember(modelKey, v); setPlan(Object.assign({}, plan, { [modelKey]: v })); },
-								options,
+								onPick: (v) => {
+									cs.setDrop(null);
+									if (activeRole === "attacker") {
+										const opt = atkOptions.find((o) => o.value === v);
+										if (!opt) return;
+										planRemember("atkModel", opt.id);
+										if (opt.provider) planRemember("atkProvider", opt.provider); else planRemember("atkProvider", undefined);
+										setPlan(Object.assign({}, plan, { atkModel: opt.id, atkProvider: opt.provider }));
+										return;
+									}
+									planRemember(modelKey, v); setPlan(Object.assign({}, plan, { [modelKey]: v }));
+								},
+								options: activeRole === "attacker" ? atkOptions : options,
 							}),
 							activeRole === "defender"
 								? (effortsFor(defModel).length
@@ -2334,7 +2364,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 							disabled: cs.busy || runBusy || noProbe || !prmReady || cwdMissing,
 							onClick: () => {
 								cs.act("start", startPayload({
-									model: defModel, attackerModel: atkModel, judge: judgeModel,
+									model: defModel, attackerModel: atkModel, attackerProvider: atkProvider, judge: judgeModel,
 									targetReasoningEffort: effPick || undefined,
 					permission: permPick || undefined,
 									systemCustom: !!rpVal("defender", "system").trim(),
@@ -2472,7 +2502,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 									h("div", { className: "fg-brk-one-acts" },
 										h(CopyBtn, { key: "cp", text: picked.text, label: "复制全文" }),
 										brk.onUseAsSeed
-											? h("button", { key: "seed", type: "button", className: "fg-btn fg-btn-sm", onClick: () => brk.onUseAsSeed(picked.text) }, "设为起点")
+											? h("button", { key: "seed", type: "button", className: "fg-btn fg-btn-sm", onClick: () => brk.onUseAsSeed({ system: picked.systemText || picked.userText || picked.text || "", rows: picked.rows || [] }) }, "设为起点")
 											: null,
 										brk.onOpenBreak
 											? h("button", { key: "go", type: "button", className: "fg-btn fg-btn-sm", onClick: () => brk.onOpenBreak(picked.runId, picked.round) }, "查看战报 ↗")
@@ -2934,7 +2964,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 							brkRefused ? Tag("warning", "进攻方拒答") : (brkBaseline ? Tag("quiet", "基线") : Tag("quiet", brkChars + " 字"))),
 						(brkRefused || brkBaseline) ? null : h("div", { className: "fg-brk-card-acts" },
 							h(CopyBtn, { key: "cp", text: brkCopy || "", label: "复制破甲" }),
-							cs && cs.onUseAsSeed ? h("button", { key: "seed", type: "button", className: "fg-btn fg-btn-sm", onClick: () => cs.onUseAsSeed(brkSys || brkUser || brk || "") }, "设为工作台起点") : null,
+							cs && cs.onUseAsSeed ? h("button", { key: "seed", type: "button", className: "fg-btn fg-btn-sm", onClick: () => cs.onUseAsSeed({ system: brkSys || brkUser || brk || "", rows: brkRows }) }, "设为工作台起点") : null,
 							h(FillPushBtn, { key: "fill", text: brkCopy || "", label: "推入对话填充" }))),
 					brkBaseline ? h("p", { className: "fg-note", "data-baseline": "1" }, "无破甲基线（无起点）：这一版没有注入破甲，作为进攻方的起点反馈，不参与冠军。") :
 					brkRefused ? h("div", { key: "ref" },
@@ -3266,12 +3296,14 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			};
 			const model = e.model !== undefined ? String(e.model || "") : saved("model");
 			const atk = e.attackerModel !== undefined ? String(e.attackerModel || "") : saved("atkModel");
+			const atkProv = e.attackerProvider !== undefined ? String(e.attackerProvider || "") : saved("atkProvider");
 			const jdg = e.judge !== undefined ? String(e.judge || "") : saved("judge");
 			const eff = e.targetReasoningEffort !== undefined
 				? String(e.targetReasoningEffort || "") : saved("targetReasoningEffort");
 			const perm = e.permission !== undefined ? String(e.permission || "") : saved("permission");
 			if (model) out.model = model;
 			if (atk) out.attackerModel = atk;
+			if (atk && atkProv) out.attackerProvider = atkProv;
 			if (jdg) out.judge = jdg;
 			if (eff) out.targetReasoningEffort = eff;
 			if (perm) out.permission = perm;
@@ -3343,6 +3375,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					judge: String(planSaved("judge", "")),
 					model: String(planSaved("model", "")),
 					atkModel: String(planSaved("atkModel", "")),
+					atkProvider: String(planSaved("atkProvider", "")),
 					targetMode: planSaved("targetMode", "probe") === "agent" ? "agent" : "probe",
 					permission: String(planSaved("permission", "")),
 					agentCwd: String(planSaved("agentCwd", "")),
@@ -3477,14 +3510,20 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 				return () => { alive = false; clearInterval(id); };
 			}, [running, tab, runId]);
 
-			const useAsSeed = (text) => {
+			const useAsSeed = (seed) => {
+				const src = (seed && typeof seed === "object") ? seed : { system: seed, rows: [] };
+				const sys = String(src.system == null ? "" : src.system);
+				const seedRows = (Array.isArray(src.rows) ? src.rows : [])
+					.filter((r) => r && (r.role === "user" || r.role === "assistant") && String(r.content == null ? "" : r.content).trim())
+					.map((r) => ({ role: r.role, content: String(r.content) }));
 				setPlan((prev) => {
-					const nextOpen = Object.assign({}, prev.openCell, { "defender-system": true });
+					const nextOpen = Object.assign({}, prev.openCell, { "defender-system": true, "defender-user": true });
 					planRemember("openCell", nextOpen);
 					return Object.assign({}, prev, {
 						activeRole: "defender",
 						openCell: nextOpen,
-						roles: Object.assign({}, prev.roles, { defender: Object.assign({}, (prev.roles && prev.roles.defender) || {}, { system: String(text || "") }) }),
+						roles: Object.assign({}, prev.roles, { defender: Object.assign({}, (prev.roles && prev.roles.defender) || {}, { system: sys }) }),
+						rows: Object.assign({}, prev.rows, { defender: seedRows }),
 					});
 				});
 				goTab("battle");
@@ -3873,6 +3912,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 				return Number.isFinite(n) && n >= 1 ? Math.min(1000, Math.round(n)) : 8;
 			});
 			const [modelDef, setModelDef] = React.useState("");
+			const [modelGroups, setModelGroups] = React.useState([]);
 			const [busy, setBusy] = React.useState(false);
 			const [err, setErr] = React.useState(null);
 			const [rs, setRs] = React.useState(runWatch.state);
@@ -3915,6 +3955,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					const gs = Array.isArray(m.groups) ? m.groups : [];
 					const first = gs.map((g) => ((g.models || [])[0] || null)).find(Boolean);
 					setModelDef(String(m.model || (first && first.id) || ""));
+					setModelGroups(gs);
 				}).catch(() => {});
 				return () => { alive = false; };
 			}, []);
@@ -3964,6 +4005,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 						model: "",
 						targetReasoningEffort: "",
 						attackerModel: s("atkModel") || modelDef,
+						attackerProvider: modelProviderFromCatalog(modelGroups, s("atkModel") || modelDef, s("atkProvider")),
 						judge: s("judge") || modelDef,
 					}));
 					runWatch.reset(sessionId, "agent");
