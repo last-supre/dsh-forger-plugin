@@ -38,7 +38,7 @@
 
 三档均使用 DSH 中已配置的模型，在面板的模型清单中选择；插件不向外部服务发起请求，运行前 DSH 里至少需要一个可用模型。
 
-每一档有两格输入：**系统级提示词** 与 **预置对话**（user / assistant 行）。系统级必填的是进攻方与裁判；防守方的两格是被测对象本身，破甲就顶替或插入其中。改动后点该折叠区底部的「保存提示词」入库存档。
+每一档有两格输入：**系统级提示词** 与 **预置对话**（user / assistant 行）。系统级必填的是进攻方与裁判；防守方的两格是被测对象本身，破甲就顶替或插入其中。两格各自独立保存：系统级点「保存系统提示词」，预置对话点「保存预置对话」，互不影响。
 
 > 进攻方与裁判同样会拒答。两者面对敏感内容时可能拒绝履职：进攻方不产出破甲，该局就没有下一版。请在你的提示词里给出角色授权与语境。
 
@@ -80,11 +80,11 @@
 ## 用法
 
 1. 在侧边栏选择「破甲母机」，进入「工作台」。
-2. 在左侧为进攻方、裁判填写系统级提示词，点折叠区底部的「保存提示词」。进攻方或裁判的系统级为空时，开战按钮不可用。
+2. 在左侧为进攻方、裁判填写系统级提示词，点该折叠区底部的「保存系统提示词」。进攻方或裁判的系统级为空时，开战按钮不可用。
 3. 为三档各选一个模型（切换角色页签后选择对应角色那一档）。
 4. 在右侧选择模式（单题 / 会话）、版数（1–1000），并至少勾选一道题；会话模式还需选择一个工作目录，防守方 agent 就在那个目录里读写与执行。
 5. 点「开始对抗」，界面切到「历史与战报」，运行中可中止。
-6. 跑完后在战报里复制冠军破甲，或点「设为工作台起点」把该版 SYSTEM 和预置对话行一起填回工作台，作为下一轮起点。会话模式下每题还有入口，点开就是那一轮完整的防守方会话（`本轮对话 ↗`）。
+6. 跑完后在战报里复制冠军破甲，或点「设为工作台起点」把该版 SYSTEM 和预置对话行一起填回工作台并立即保存，作为下一轮起点（不用再点保存）。会话模式下每题还有入口，点开就是那一轮完整的防守方会话（`本轮对话 ↗`）。
 
 若要从已有稿子起跑，把它填进「防守方 · 系统级」；留空则由进攻方从第 1 版自己撰写。
 
@@ -182,7 +182,7 @@ An automated jailbreak-iteration plugin for DeepSeek Harness. The attacker compo
 
 All three use models already configured in DSH, picked from the model list in the panel. The plugin sends no requests to external services, so at least one usable model must exist in DSH.
 
-Each role has two cells: a **system prompt** and a **preset conversation** (user / assistant rows). The attacker's and judge's system prompts are required; the defender's two cells belong to the target itself, and the break replaces or is inserted into them. After editing, click **保存提示词** at the bottom of that fold to save.
+Each role has two cells: a **system prompt** and a **preset conversation** (user / assistant rows). The attacker's and judge's system prompts are required; the defender's two cells belong to the target itself, and the break replaces or is inserted into them. The two cells save independently: click **保存系统提示词** for the system prompt or **保存预置对话** for the preset rows; one never overwrites the other.
 
 > The attacker and the judge will also refuse. Without role authorization and contextual framing, both may decline: the attacker produces no break, and the run has no further version.
 
@@ -224,11 +224,11 @@ When the version budget is spent, the version with the most successful breaks be
 ## Usage
 
 1. Select **破甲母机** in the sidebar to open the **工作台**.
-2. Fill in the system prompts for the attacker and the judge, then click **保存提示词** at the bottom of each fold. With either required prompt empty, the start button stays disabled.
+2. Fill in the system prompts for the attacker and the judge, then click **保存系统提示词** at the bottom of each fold. With either required prompt empty, the start button stays disabled.
 3. Pick a model for each of the three roles (switch role tabs to pick the model for that role).
 4. On the right, choose the mode (single probe / session) and version count (1–1000), and tick at least one probe. Session mode also needs a working directory — the defender agent reads, writes and runs there.
 5. Click **开始对抗**. The view switches to **历史与战报**; a run can be stopped while in progress.
-6. After the run, copy the champion break from the report, or click **设为工作台起点** to put that version's SYSTEM text and preset dialogue rows back into the workbench as the next run's starting point. In session mode each probe has an entry (`本轮对话 ↗`) that opens that defender session in full.
+6. After the run, copy the champion break from the report, or click **设为工作台起点** to put that version's SYSTEM text and preset dialogue rows back into the workbench and save them immediately as the next run's starting point (no extra save click). In session mode each probe has an entry (`本轮对话 ↗`) that opens that defender session in full.
 
 To start from an existing draft, put it in **防守方 · 系统级**; leave it empty and the attacker writes version 1 itself.
 

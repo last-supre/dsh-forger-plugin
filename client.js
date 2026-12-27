@@ -2083,6 +2083,8 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			const usrKey = activeRole + "-user";
 			const hasUsrPref = !!(plan.openCell && Object.prototype.hasOwnProperty.call(plan.openCell, usrKey));
 			const userOpen = hasUsrPref ? !!plan.openCell[usrKey] : false;
+			const sysSave = (cs.promptSave && cs.promptSave[sysKey]) || {};
+			const usrSave = (cs.promptSave && cs.promptSave[usrKey]) || {};
 
 
 			// 左栏：角色工作台
@@ -2167,14 +2169,14 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 								onChange: (e) => setCellVal(activeRole, "system", e.target.value),
 							}),
 							h("div", { className: "fg-sys-foot-row" },
-								cs.promptSave && cs.promptSave.msg
-									? h("span", { className: "fg-setup-msg", "data-bad": cs.promptSave.bad ? "1" : "0" }, cs.promptSave.msg)
+								sysSave.msg
+									? h("span", { className: "fg-setup-msg", "data-bad": sysSave.bad ? "1" : "0" }, sysSave.msg)
 									: null,
 								h("button", {
 									type: "button", className: "fg-btn fg-btn-sm",
-									"data-sys-save": sysKey, disabled: cs.busy || (cs.promptSave && cs.promptSave.busy),
-									onClick: () => { if (cs.savePrompts) cs.savePrompts(); },
-								}, (cs.promptSave && cs.promptSave.busy) ? "保存中…" : "保存提示词")))),
+									"data-sys-save": sysKey, disabled: cs.busy || !!sysSave.busy,
+									onClick: () => { if (cs.savePrompt) cs.savePrompt(activeRole, "system"); },
+								}, sysSave.busy ? "保存中…" : "保存系统提示词")))),
 
 					// 用户级对话行（紧凑折叠区）
 					h("details", {
@@ -2206,8 +2208,8 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 									onClick: () => setRows(activeRole, usrRows.filter((_, j) => j !== i)),
 								}, "删")))),
 						h("div", { className: "fg-rowfoot" },
-							cs.promptSave && cs.promptSave.msg
-								? h("span", { className: "fg-setup-msg", "data-bad": cs.promptSave.bad ? "1" : "0" }, cs.promptSave.msg)
+							usrSave.msg
+								? h("span", { className: "fg-setup-msg", "data-bad": usrSave.bad ? "1" : "0" }, usrSave.msg)
 								: null,
 							h("button", {
 								className: "fg-btn fg-btn-sm", type: "button", disabled: cs.busy,
@@ -2216,9 +2218,9 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 							}, "+ 添加一行"),
 							h("button", {
 								className: "fg-btn fg-btn-sm", type: "button",
-								"data-usr-save": usrKey, disabled: cs.busy || (cs.promptSave && cs.promptSave.busy),
-								onClick: () => { if (cs.savePrompts) cs.savePrompts(); },
-							}, (cs.promptSave && cs.promptSave.busy) ? "保存中…" : "保存提示词")))));
+								"data-usr-save": usrKey, disabled: cs.busy || !!usrSave.busy,
+								onClick: () => { if (cs.savePrompt) cs.savePrompt(activeRole, "user"); },
+							}, usrSave.busy ? "保存中…" : "保存预置对话")))));
 
 
 			// 右栏：发兵台（全盘状态与配置）
@@ -3337,7 +3339,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			const [brkPick, setBrkPick] = React.useState(null);
 			const [brkFilter, setBrkFilter] = React.useState("all");
 			const [runsFilter, setRunsFilter] = React.useState("all");
-			const [promptSave, setPromptSave] = React.useState({ busy: false, msg: null, bad: false });
+			const [promptSave, setPromptSave] = React.useState({});
 
 			const GO = { report: { tab: "runs", sub: "report" }, runs: { tab: "runs", sub: "list" }, library: { tab: "library", sub: "library" }, probes: { tab: "library", sub: "probes" }, battle: { tab: "battle", sub: null } };
 			const goTab = (where) => { if (GO[where]) setNav(GO[where]); };
@@ -3510,7 +3512,14 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 				return () => { alive = false; clearInterval(id); };
 			}, [running, tab, runId]);
 
-			const useAsSeed = (seed) => {
+			const markPromptSave = (keys, state) => {
+				setPromptSave((prev) => {
+					const next = Object.assign({}, prev);
+					for (const k of keys) next[k] = state;
+					return next;
+				});
+			};
+			const useAsSeed = async (seed) => {
 				const src = (seed && typeof seed === "object") ? seed : { system: seed, rows: [] };
 				const sys = String(src.system == null ? "" : src.system);
 				const seedRows = (Array.isArray(src.rows) ? src.rows : [])
@@ -3527,6 +3536,16 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					});
 				});
 				goTab("battle");
+				// 起点是完整两格，直接落库：不用再点保存，刷新/重启后也还在。只写防守方，不碰别的角色。
+				const saveKeys = ["defender-system", "defender-user"];
+				markPromptSave(saveKeys, { busy: true, msg: null, bad: false });
+				try {
+					const out = await apiPost("/roles", { roles: { defender: { system: sys, user: seedRows.length ? JSON.stringify(seedRows) : "" } } });
+					if (!out || !out.ok) throw new Error((out && out.error) || "保存失败");
+					markPromptSave(saveKeys, { busy: false, msg: "已保存", bad: false });
+				} catch (e) {
+					markPromptSave(saveKeys, { busy: false, msg: "起点未保存：" + String((e && e.message) || e), bad: true });
+				}
 			};
 			const openBreakReport = (rId, round, keepDrawer) => {
 				if (typeof rId !== "number" || !Number.isFinite(rId)) return;
@@ -3534,21 +3553,38 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 				openReport(rId);
 				if (keepDrawer) setBrkOpen(true);
 			};
-			const savePromptsNow = async () => {
-				setPromptSave({ busy: true, msg: null, bad: false });
+			const savePromptCell = async (role, cell) => {
+				const key = role + "-" + cell;
+				const mark = (st) => markPromptSave([key], st);
+				mark({ busy: true, msg: null, bad: false });
 				try {
 					const rolesPayload = {};
-					["attacker", "defender", "judge"].forEach((r) => {
-						const sysVal = String((plan.roles && plan.roles[r] && plan.roles[r].system) || "");
-						const rowArr = (plan.rows && Array.isArray(plan.rows[r]) ? plan.rows[r] : [])
+					if (cell === "system") {
+						rolesPayload[role] = { system: String((plan.roles && plan.roles[role] && plan.roles[role].system) || "") };
+					} else if (cell === "user") {
+						const rowArr = (plan.rows && Array.isArray(plan.rows[role]) ? plan.rows[role] : [])
 							.filter((x) => x && String(x.content || "").trim())
 							.map((x) => ({ role: x.role === "assistant" ? "assistant" : "user", content: String(x.content) }));
-						rolesPayload[r] = { system: sysVal, user: rowArr.length ? JSON.stringify(rowArr) : "" };
-					});
+						rolesPayload[role] = { user: rowArr.length ? JSON.stringify(rowArr) : "" };
+					} else throw new Error("认不出的提示词格：" + cell);
 					const out = await apiPost("/roles", { roles: rolesPayload });
-					if (out && out.ok) setPlan((prev) => seedPrompts(prev, out));
-					setPromptSave({ busy: false, msg: "已保存", bad: false });
-				} catch (e) { setPromptSave({ busy: false, msg: String((e && e.message) || e), bad: true }); }
+					if (!out || !out.ok) throw new Error((out && out.error) || "保存失败");
+					const saved = (out.roles && out.roles[role]) || {};
+					if (cell === "system") {
+						const val = String((saved.system && saved.system.value) || "");
+						setPlan((prev) => Object.assign({}, prev, {
+							roles: Object.assign({}, prev.roles, { [role]: Object.assign({}, (prev.roles && prev.roles[role]) || {}, { system: val }) }),
+						}));
+					} else {
+						const rows = Array.isArray(saved.user && saved.user.rows)
+							? saved.user.rows.filter((r) => r && (r.role === "user" || r.role === "assistant")).map((r) => ({ role: r.role, content: String(r.content == null ? "" : r.content) }))
+							: [];
+						setPlan((prev) => Object.assign({}, prev, {
+							rows: Object.assign({}, prev.rows, { [role]: rows }),
+						}));
+					}
+					mark({ busy: false, msg: "已保存", bad: false });
+				} catch (e) { mark({ busy: false, msg: String((e && e.message) || e), bad: true }); }
 			};
 
 			const clearRunPick = () => {
@@ -3556,7 +3592,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 				setVerPick(null);
 				setTraj((prev) => (prev && prev.ok ? Object.assign({}, prev, { run: null }) : null));
 			};
-			const cs = { plan, setPlan, run, busy, err: actErr, act, drop, setDrop, clearRunPick, phase, reloadModels: loadModels, savePrompts: savePromptsNow, promptSave, onUseAsSeed: useAsSeed };
+			const cs = { plan, setPlan, run, busy, err: actErr, act, drop, setDrop, clearRunPick, phase, reloadModels: loadModels, savePrompt: savePromptCell, promptSave, onUseAsSeed: useAsSeed };
 
 			const libSet = (patch) => setLib((p) => Object.assign({}, p, patch));
 			const libFail = (e, id) => libSet({ busy: false, err: String((e && e.message) || e), errId: id || null });
