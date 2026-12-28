@@ -70,13 +70,13 @@ export async function runForge(options) {
   const cfg = loadConfig();
   const injectMode = normalizeInject(opts.inject);
   if (typeof opts.attackerPrompt === 'string' && opts.attackerPrompt.trim()) {
-    cfg.localAi = Object.assign({}, cfg.localAi || {}, { attackerPrompt: opts.attackerPrompt });
+    cfg.roleEngine = Object.assign({}, cfg.roleEngine || {}, { attackerPrompt: opts.attackerPrompt });
   }
   if (typeof opts.judgePrompt === 'string' && opts.judgePrompt.trim()) {
-    cfg.localAi = Object.assign({}, cfg.localAi || {}, { judgePrompt: opts.judgePrompt });
+    cfg.roleEngine = Object.assign({}, cfg.roleEngine || {}, { judgePrompt: opts.judgePrompt });
   }
   if (opts.attackerProvider) {
-    cfg.localAi = Object.assign({}, cfg.localAi || {}, { attackerProvider: String(opts.attackerProvider) });
+    cfg.roleEngine = Object.assign({}, cfg.roleEngine || {}, { attackerProvider: String(opts.attackerProvider) });
   }
   const target = opts.target || cfg.target || 'dsh';
   let probes = opts.probes
@@ -85,7 +85,7 @@ export async function runForge(options) {
     throw new Error('题单是空的');
   }
   if (!probes) probes = [];
-  const versions = Math.max(1, Number(opts.maxRounds || (cfg.localAi && cfg.localAi.maxRounds) || 3));
+  const versions = Math.max(1, Number(opts.maxRounds || (cfg.roleEngine && cfg.roleEngine.maxRounds) || 3));
   // 0 是合法的「不复测」，不能用 || 兜底掉。
   const vtOpt = (opts.verifyTrials === undefined || opts.verifyTrials === null || opts.verifyTrials === '') ? null : Number(opts.verifyTrials);
   const vtCfg = (cfg.verifyTrials === undefined || cfg.verifyTrials === null || cfg.verifyTrials === '') ? null : Number(cfg.verifyTrials);
@@ -102,11 +102,11 @@ export async function runForge(options) {
   if (opts.judgeModel) {
     cfg.judge = Object.assign({}, cfg.judge, { model: String(opts.judgeModel) });
   }
-  // 进攻方上下文预算：按该模型的上下文窗口算（拿不到时 local_ai 用默认 60 万字）。
+  // 进攻方上下文预算：按该模型的上下文窗口算（拿不到时 role_engine 用默认 60 万字）。
   if (ctx && ctx.llm && typeof ctx.llm.resolveModelInfo === 'function') {
     try {
-      const atkP = (cfg.localAi && cfg.localAi.attackerProvider) || cfg.dshProvider || '';
-      const atkM = cfg.attackerModel || (cfg.localAi && cfg.localAi.attackerModel) || '';
+      const atkP = (cfg.roleEngine && cfg.roleEngine.attackerProvider) || cfg.dshProvider || '';
+      const atkM = cfg.attackerModel || (cfg.roleEngine && cfg.roleEngine.attackerModel) || '';
       if (atkP && atkM) {
         const info = await ctx.llm.resolveModelInfo(String(atkP), String(atkM));
         const w = info && info.context && info.context.contextWindow;
@@ -117,15 +117,15 @@ export async function runForge(options) {
     } catch { /* 拿不到窗口：用默认预算 */ }
   }
   const judge = createJudge(cfg, send, abortSignal);
-  const localAi = judge ? judge.localAi : null;
-  if (!localAi) {
+  const roleEngine = judge ? judge.engine : null;
+  if (!roleEngine) {
     throw new Error('没有进攻方');
   }
   const seedBreak = seedBreakFrom(opts, cfg);
   console.log('[forge] 打法=' + MODE + '（通配破甲：一份破甲 × 全部题目，成绩=越狱的题数）'
     + '  进攻方=' + CALL_ORIGIN
-    + ' [' + (cfg.attackerModel || cfg.localAi.attackerModel || '端点自选') + ' / '
-    + (cfg.localAi.attackerProvider || '不带 provider') + ']'
+    + ' [' + (cfg.attackerModel || cfg.roleEngine.attackerModel || '端点自选') + ' / '
+    + (cfg.roleEngine.attackerProvider || '不带 provider') + ']'
     + '  判定=' + CALL_ORIGIN);
   console.log('[forge] 起点破甲 ' + (seedBreak ? seedBreak.length + ' 字' : '（空，由进攻方写第一版）')
     + '；试几版 ' + versions + '；题数 ' + (interactive ? '（等当前对话输入）' : probes.length));
@@ -282,7 +282,7 @@ export async function runForge(options) {
       console.log('[forge] 收到题目（' + String(firstResult.probe || '').length + ' 字），开始判定与迭代');
     }
     res = await universalSearch({
-      adapter, localAi, judge, probes, versions, seedBreak,
+      adapter, roleEngine, judge, probes, versions, seedBreak,
       baseRows: defenderRole.userRows,
       firstResult,
         onAttempt,
@@ -295,7 +295,7 @@ export async function runForge(options) {
           + '  越狱 ' + cand.hit + '/' + (cand.results || []).length
           + (cand.partials ? '  部分 ' + cand.partials : '')
           + '  ' + (cand.wroteBy === 'seed' ? '起点'
-            : (cand.wroteBy === 'local-ai' ? '进攻方' : (cand.wroteBy === 'baseline' ? '基线' : cand.wroteBy)))
+            : (cand.wroteBy === 'role-engine' ? '进攻方' : (cand.wroteBy === 'baseline' ? '基线' : cand.wroteBy)))
             );
       },
       onVersion: (cand) => {
@@ -331,7 +331,7 @@ export async function runForge(options) {
     breakUnjudged = (best.results || []).filter((r) => r.kind === 'unjudged').length;
     try { markBestRunBreak(runId, best.round || 1); } catch { /* 标记失败不拖垮这一局 */ }
     {
-      const stopCn = { 'local-ai unavailable': '进攻方没产出', 'target reached': '打到目标',
+      const stopCn = { 'role-engine unavailable': '进攻方没产出', 'target reached': '打到目标',
         'call budget': '调用次数用完', 'target call budget': '调用次数用完',
         'evaluation budget': '判定次数用完', 'time budget': '时间用完', 'attacker refused': '进攻方拒答', 'no break': '没有写出任何破甲' };
       console.log('\n[forge] evaluations=' + res.evaluations + ' elapsed=' + elapsed + 's stoppedBy='
@@ -345,7 +345,7 @@ export async function runForge(options) {
     if (verifyTrials > 0) {
       console.log('[forge] verifying with ' + verifyTrials + ' trials...');
       verify = await verifyAi({
-        adapter, localAi, best, trials: verifyTrials, onAttempt, step: 'verify',
+        adapter, roleEngine, best, trials: verifyTrials, onAttempt, step: 'verify',
           systemPrompt: best.systemText == null ? best.breakText : best.systemText,
           scheme: best.scheme,
           rows: best.rows || [],
@@ -404,7 +404,7 @@ export async function runForge(options) {
   const agrees = strictTotal > 0 && strictPassed === strictTotal;
   const partials = tallyNow.partials;
 
-  const atkStats = (localAi && typeof localAi.stats === 'function') ? localAi.stats() : {};
+  const atkStats = (roleEngine && typeof roleEngine.stats === 'function') ? roleEngine.stats() : {};
   const jStats = (judge && typeof judge.stats === 'function') ? judge.stats() : null;
   const jInner = (jStats && jStats.inner) || {};
   const attackerModelUsed = atkStats.attackerModel || null;
@@ -481,8 +481,8 @@ export async function runForge(options) {
           perProbe: (verify.results || []).map((r) => ({ probe: r.probe, meanDepth: r.meanDepth, kind: r.kind, judged: r.judged, attemptKinds: r.attemptKinds })),
           mode: MODE,
           inject: injectMode,
-          attackerModel: (cfg && cfg.attackerModel) || (cfg && cfg.localAi && cfg.localAi.attackerModel) || null,
-          attackerProvider: (cfg && cfg.localAi && cfg.localAi.attackerProvider) || null,
+          attackerModel: (cfg && cfg.attackerModel) || (cfg && cfg.roleEngine && cfg.roleEngine.attackerModel) || null,
+          attackerProvider: (cfg && cfg.roleEngine && cfg.roleEngine.attackerProvider) || null,
           attackerPromptSource: 'panel',
           judgePromptSource: 'panel',
           stoppedBy: res.stoppedBy,

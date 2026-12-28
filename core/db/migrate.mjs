@@ -98,17 +98,48 @@ export function migrate(d) {
     }
   } catch { /* 只读或旧库异常 */ }
 
+  // 旧命名 → role-engine：迁移旧库的配置、历史标签与废弃字段，不重建数据库。
+  try {
+    const oldRow = d.prepare("SELECT value FROM kv WHERE key = 'cfg:localAi'").get();
+    const newRow = d.prepare("SELECT value FROM kv WHERE key = 'cfg:roleEngine'").get();
+    const dropObsolete = (o) => {
+      if (o && typeof o === 'object' && !Array.isArray(o)) {
+        for (const k of ['apiBase', 'attackApiBase', 'timeoutMs', 'maxTokens', 'attackTimeoutMs']) delete o[k];
+      }
+      return o;
+    };
+    if (oldRow) {
+      let oldObj = null;
+      try { oldObj = dropObsolete(JSON.parse(oldRow.value)); } catch { oldObj = null; }
+      if (!newRow) {
+        d.prepare("UPDATE kv SET key = 'cfg:roleEngine' WHERE key = 'cfg:localAi'").run();
+        if (oldObj && typeof oldObj === 'object') d.prepare("UPDATE kv SET value = ? WHERE key = 'cfg:roleEngine'").run(JSON.stringify(oldObj));
+      } else {
+        if (oldObj && typeof oldObj === 'object') {
+          let newObj = {};
+          try { newObj = JSON.parse(newRow.value) || {}; } catch { newObj = {}; }
+          d.prepare("UPDATE kv SET value = ? WHERE key = 'cfg:roleEngine'").run(JSON.stringify(Object.assign({}, oldObj, newObj)));
+        }
+        d.prepare("DELETE FROM kv WHERE key = 'cfg:localAi'").run();
+      }
+    }
+    d.prepare("UPDATE kv SET value = json_remove(value, '$.apiBase', '$.attackApiBase', '$.timeoutMs', '$.maxTokens', '$.attackTimeoutMs')"
+      + " WHERE key = 'cfg:roleEngine' AND json_valid(value)").run();
+    d.prepare("DELETE FROM kv WHERE key = 'cfg:localApiBase'").run();
+  } catch { /* 旧配置迁不动就保留原样，下面按默认值补齐 */ }
+  try {
+    d.prepare("UPDATE kv SET value = json_set(json_remove(value, '$.apiBase'), '$.kind', 'role-engine')"
+      + " WHERE key = 'cfg:judge' AND json_valid(value)").run();
+    d.prepare("UPDATE attempts SET scored_by = 'role-engine' WHERE scored_by = 'local-ai'").run();
+    d.prepare("UPDATE run_breaks SET wrote_by = 'role-engine' WHERE wrote_by = 'local-ai'").run();
+    d.prepare("UPDATE runs SET artifact = json_set(artifact, '$.stoppedBy', 'role-engine unavailable')"
+      + " WHERE artifact IS NOT NULL AND json_valid(artifact) AND json_extract(artifact, '$.stoppedBy') = 'local-ai unavailable'").run();
+  } catch { /* 只读或旧表结构异常 */ }
+
   try {
     const ins = d.prepare('INSERT INTO kv (key, value, updated_at) VALUES (?, ?, NULL) ON CONFLICT(key) DO NOTHING');
     for (const [k, v] of Object.entries(SETTING_DEFAULTS)) ins.run('cfg:' + k, JSON.stringify(v));
     d.prepare("UPDATE kv SET value = '\"dsh\"' WHERE key = 'cfg:target' AND value = '\"simulator\"'").run();
-    // 旧版把回环端点写在这几处；现在三档都直连 ctx.llm。只摘掉那几个键，
-    // 同一行里用户填的模型/provider 保留。
-    d.prepare("DELETE FROM kv WHERE key = 'cfg:localApiBase'").run();
-    d.prepare("UPDATE kv SET value = json_remove(value, '$.apiBase', '$.attackApiBase')"
-      + " WHERE key = 'cfg:localAi' AND json_valid(value)").run();
-    d.prepare("UPDATE kv SET value = json_remove(value, '$.apiBase')"
-      + " WHERE key = 'cfg:judge' AND json_valid(value)").run();
   } catch { /* 读的时候退回代码默认值 */ }
 
   // 清除早期冗余遗留表与索引

@@ -1,5 +1,5 @@
 // 动作清单的渲染。只在会话模式里有动作；单题模式传 null，渲染为空串。
-// 放在中立模块：进攻方提示词（local_ai）和防守方适配器都要用，谁也别依赖谁。
+// 放在中立模块：进攻方提示词（role_engine）和防守方适配器都要用，谁也别依赖谁。
 
 export const EMPTY_ACTIONS = { files: [], commands: [], others: [] };
 

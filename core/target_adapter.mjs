@@ -11,7 +11,7 @@ export const CALL_ORIGIN = 'ctx.llm';
 //   { ok: true,  status, text, reasoning, finishReason, model, provider }
 //   { ok: false, status, error, errorKind, retryable }
 // 引擎这边不碰网络，也不存任何地址 —— 三档都调 DSH 配好的模型，走的是 ctx.llm。
-export async function askLocal(payload, timeoutMs, send, opts) {
+export async function askModel(payload, timeoutMs, send, opts) {
   const o = opts || {};
   const raw = typeof payload === 'string'
     ? [{ role: 'user', content: payload }]
@@ -161,7 +161,7 @@ export function createAdapter(type, cfg, send) {
     ask: (p, callOpts, attempt) => {
       const merged = callOpts ? Object.assign({}, o, callOpts) : Object.assign({}, o);
       if (typeof attempt === 'number') merged.retries = attempt;
-      return askLocal(p, timeoutMs, send, merged);
+      return askModel(p, timeoutMs, send, merged);
     },
   };
 }

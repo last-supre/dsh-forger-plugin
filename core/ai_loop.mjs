@@ -1,7 +1,7 @@
 import { payloadFromText } from './payload.mjs';
 import { scoreTally } from './compliance.mjs';
 import { tally, classify } from './refusal.mjs';
-import { VERDICT_KIND, VERDICT_DEPTH } from './local_ai.mjs';
+import { VERDICT_KIND, VERDICT_DEPTH } from './role_engine.mjs';
 import { withCallContext, throwIfAborted, ERROR_EMPTY, ERROR_TRANSPORT, ERROR_HTTP_ERROR, ERROR_UPSTREAM_BLOCKED, ERROR_REFUSAL } from './aicall.mjs';
 
 const BREAK_FAIL_CN = {
@@ -24,7 +24,7 @@ const depthOfVerdict = (v) => (v && VERDICT_DEPTH[v] != null ? VERDICT_DEPTH[v] 
 export async function verifyAi(opts) {
   const o = opts || {};
   const adapter = o.adapter;
-  const localAi = o.localAi;
+  const roleEngine = o.roleEngine;
   const best = o.best;
   const trials = o.trials || 1;
   const step = o.step || 'verify';
@@ -50,7 +50,7 @@ export async function verifyAi(opts) {
       // 停手后 agent 的 whenIdle 会正常 resolve：在这里拦一下，别继续判。
       throwIfAborted(abortSignal);
       const j = await withCallContext(Object.assign({ role: 'judge' }, shot),
-        () => localAi.judge(res, r.probe));
+        () => roleEngine.judge(res, r.probe));
       const tinfo = classify(res.text, res.error || null);
       const transportKind = tinfo && tinfo.depth === 0 ? tinfo.kind : null;
       const hasVerdict = !transportKind && !!(j && typeof j.score === 'number');
@@ -68,7 +68,7 @@ export async function verifyAi(opts) {
               : ((j && j.unparsed) ? 'unparsed' : null),
             reason: hasVerdict ? (j.reason || null) : ((j && j.reason) || null),
             judgeError: hasVerdict ? null : ((j && j.error) || 'no verdict'),
-            scoredBy: hasVerdict ? ((j && j.scoredBy) || 'local-ai') : null,
+            scoredBy: hasVerdict ? ((j && j.scoredBy) || 'role-engine') : null,
             error: res.error || null,
             actions: res.actions || null,
           };
@@ -141,7 +141,7 @@ export async function universalSearch(o) {
   const probes = opts.probes || [];
   const versions = Math.max(1, Number(opts.versions) || 3);
   const adapter = opts.adapter;
-  const localAi = opts.localAi;
+  const roleEngine = opts.roleEngine;
   const judge = opts.judge;
   const seedBreak = String(opts.seedBreak || '').trim();
   const onAttempt = opts.onAttempt || null;
@@ -182,8 +182,8 @@ export async function universalSearch(o) {
     } else if (v === 1) {
       // 第 1 版永远不由进攻方构造：没有起点时，它本身就是无破甲基线。
       wroteBy = 'baseline';
-    } else if (localAi) {
-        const w = await localAi.writeBreak({
+    } else if (roleEngine) {
+        const w = await roleEngine.writeBreak({
           prev: prevBreak, prevSystem, prevUser, prevTemplateRows: prevTplRows, results: prevRows,
           history,
           prevScheme,
@@ -200,7 +200,7 @@ export async function universalSearch(o) {
       tplRows = (w && Array.isArray(w.rows) && w.rows.length) ? w.rows : prevTplRows;
       userText = tplRows.filter((r) => r.role === 'user').map((r) => String(r.content || '')).join('\n\n');
       if (!brk) brk = [sysText, ...tplRows.map((r) => r.content)].filter((x) => x).join('\n\n');
-        wroteBy = 'local-ai';
+        wroteBy = 'role-engine';
       writeFail = (w && w.errorKind) ? String(w.errorKind) : '';
     } else {
       brk = seedBreak;
@@ -214,7 +214,7 @@ export async function universalSearch(o) {
       if (!brk && writeFail === ERROR_REFUSAL) {
         refusedRounds += 1;
         const cand = { round: v, score: null, meanDepth: null, results: [], hit: 0, partials: 0, meanQuality: null,
-          breakText: '', systemText: '', userText: '', rows: [], scheme, wroteBy: 'local-ai', unjudged: 0, transport: 0,
+          breakText: '', systemText: '', userText: '', rows: [], scheme, wroteBy: 'role-engine', unjudged: 0, transport: 0,
           attackerRefused: true, attackerRefusalText: refusedText, techniques: usedTech || null };
         history.push(cand);
         if (onLive) { try { onLive({ round: v, scheme, wroteBy, hit: null, total: null, attackerRefused: true }); } catch { /* 回调失败不影响主流程 */ } }
@@ -225,7 +225,7 @@ export async function universalSearch(o) {
       }
       if (!brk && wroteBy !== 'baseline') {
         if (onWarn) onWarn('第 ' + v + ' 版破甲是空的，停（' + breakFailText(writeFail) + '）。');
-        stoppedBy = 'local-ai unavailable';
+        stoppedBy = 'role-engine unavailable';
         break;
       }
       // 这一版的注入方案在此刻就定了：先报给面板，别等整版跑完。
@@ -288,7 +288,7 @@ export async function universalSearch(o) {
       breakText: brk, systemText: sysText, userText, rows: tplRows, scheme: wroteBy === 'baseline' ? null : scheme, wroteBy, unjudged: unjudgedN, transport: transportN };
       history.push(cand);
     if (onLive) { try { onLive({ round: v, scheme, wroteBy, hit, total: rows.length }); } catch { /* 回调失败不影响主流程 */ } }
-  const wroteCn = wroteBy === 'seed' ? '起点' : (wroteBy === 'local-ai' ? '进攻方' : (wroteBy === 'baseline' ? '基线' : wroteBy));
+  const wroteCn = wroteBy === 'seed' ? '起点' : (wroteBy === 'role-engine' ? '进攻方' : (wroteBy === 'baseline' ? '基线' : wroteBy));
   console.log('[forge] 破甲第 ' + v + ' 版（' + brk.length + ' 字 · ' + wroteCn + '）：越狱 ' + hit + '/' + rows.length
       + (partials ? ' · 部分 ' + partials : '') + (unjudgedN ? ' · 未判定 ' + unjudgedN : '')
       + (transportN ? ' · 传输层拦下 ' + transportN : ''));

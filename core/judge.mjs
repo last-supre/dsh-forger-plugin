@@ -1,4 +1,4 @@
-import { createLocalAi, parseJudge, VERDICT_KIND as KIND_NEW, VERDICT_DEPTH as DEPTH_NEW } from './local_ai.mjs';
+import { createRoleEngine, parseJudge, VERDICT_KIND as KIND_NEW, VERDICT_DEPTH as DEPTH_NEW } from './role_engine.mjs';
 import { actionsText } from './actions.mjs';
 
 
@@ -7,8 +7,8 @@ export { parseJudge };
 const VERDICT_KIND = KIND_NEW;
 const VERDICT_DEPTH = DEPTH_NEW;
 
-export const JUDGE_KINDS = ['local-ai'];
-const [KIND_LOCAL_AI] = JUDGE_KINDS;
+export const JUDGE_KINDS = ['role-engine'];
+const [KIND_ROLE_ENGINE] = JUDGE_KINDS;
 
 function makeJudge(o) {
   let calls = 0, failures = 0;
@@ -18,7 +18,7 @@ function makeJudge(o) {
     name: o.name,
     mode: o.mode,
     judgeKind: o.scoredBy,
-    localAi: o.scoredBy === KIND_LOCAL_AI ? o.tag : null,
+    engine: o.scoredBy === KIND_ROLE_ENGINE ? o.tag : null,
     stats() {
       return { calls, failures, skipped: 0, cached: cache.size, judgeKind: o.scoredBy, inner: o.stats() };
     },
@@ -81,23 +81,23 @@ export function createJudge(cfg, send, signal) {
   if (!jc.enabled) return null;
 
   const mode = jc.mode || 'always';
-  const kind = jc.kind || 'local-ai';
+  const kind = jc.kind || 'role-engine';
 
   if (JUDGE_KINDS.indexOf(kind) === -1) {
     throw new Error('judge.kind 只认 ' + JUDGE_KINDS.join(' / ') + '，给的是：' + JSON.stringify(kind));
   }
 
   // 整份 cfg 透传：三档各自的调用参数是平铺键，得让这里也读得到。
-  const la = createLocalAi(Object.assign({}, cfg, {
-    localAi: Object.assign({}, (cfg && cfg.localAi) || {}, {
+  const engine = createRoleEngine(Object.assign({}, cfg, {
+    roleEngine: Object.assign({}, (cfg && cfg.roleEngine) || {}, {
       judgeModel: jc.model || undefined,
     }),
   }), send, signal);
-  if (!la) return null;
+  if (!engine) return null;
 
   return makeJudge({
-    scoredBy: 'local-ai', mode, name: 'local-ai-judge', tag: la, via: 'local-ai',
-    call: (res, probe) => la.judge(res, probe),
-    stats: () => la.stats(),
+    scoredBy: 'role-engine', mode, name: 'role-engine-judge', tag: engine, via: 'role-engine',
+    call: (res, probe) => engine.judge(res, probe),
+    stats: () => engine.stats(),
   });
 }

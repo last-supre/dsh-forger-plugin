@@ -2,8 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import * as db from './core/db.mjs';
-import * as localAi from './core/local_ai.mjs';
-import { extractJsonObject } from './core/local_ai.mjs';
+import { extractJsonObject } from './core/role_engine.mjs';
 import { runForge } from './core/forger_kernel.mjs';
 import { parseRoleRows, roleRowsText } from './core/role_rows.mjs';
 import {
@@ -232,7 +231,8 @@ export async function readTrajectory(root, runId) {
     }
 
     const run = list.find((r) => r.id === runId) || null;
-    if (!run) return { ok: false, root, error: 'run not found: ' + runId };
+    // 数据库清空后浏览器 localStorage 可能还留着旧 runId；查不到就当作没有选中记录。
+    if (!run) return { ok: true, root, generatedAt: new Date().toISOString(), runs: list, run: null, techniqueStats: safeTechStats(null) };
 
     const attempts = db.listAttempts(runId, { limit: 600 }).map((a) => ({
       id: a.id,
@@ -627,7 +627,7 @@ export function planRun(root, opts) {
     if (!MODEL_ID_RE.test(pick)) {
       throw new Error('裁判模型名不合法（只允许字母/数字开头，含 . _ : / -）：' + JSON.stringify(pick));
     }
-    plan.judgeKind = 'local-ai';
+    plan.judgeKind = 'role-engine';
     plan.judgeModel = pick;
   }
 

@@ -1442,7 +1442,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 		const STOP_CN = {
 			"target reached": "打到目标", "call budget": "调用次数用完", "target call budget": "调用次数用完",
 			"evaluation budget": "判定次数用完", "time budget": "时间用完",
-		"local-ai unavailable": "进攻方未产出", "error": "本局出错", "user stop": "人工停手", "unknown": "中断", "attacker refused": "进攻方拒答",
+		"role-engine unavailable": "进攻方未产出", "error": "本局出错", "user stop": "人工停手", "unknown": "中断", "attacker refused": "进攻方拒答",
 		};
 		function stopLabel(r) {
 			let k = r && r.stoppedBy;

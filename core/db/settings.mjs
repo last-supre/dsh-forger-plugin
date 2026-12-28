@@ -35,8 +35,9 @@ export const SETTING_DEFAULTS = {
   verifyTrials: 2,
 
   // 三档都调 DSH 里配好的模型，走 ctx.llm —— 没有端点可配，也没有地址可存。
-  judge: { enabled: true, kind: 'local-ai', model: '', mode: 'always' },
-  localAi: { enabled: true, attackerProvider: '', attackerModel: '', judgeModel: '', maxRounds: 12 },
+  // 三档角色都经 DSH ctx.llm 调模型；judge.kind='role-engine' 表示插件自带的角色引擎，不是“本地模型”。
+  judge: { enabled: true, kind: 'role-engine', model: '', mode: 'always' },
+  roleEngine: { enabled: true, attackerProvider: '', attackerModel: '', judgeModel: '', maxRounds: 12 },
   dshProvider: '',
   contextFill: {
     system: { enabled: false, text: '' },
