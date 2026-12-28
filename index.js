@@ -1284,29 +1284,16 @@ export function apply(ctx, config) {
           }
         }
         if (route === '/v1/models') {
-          let providers = [];
-          try { providers = ((await ctx.llm?.listProviders?.()) || []); } catch { /* 不可用 */ }
-
-          const groups = [];
-          const failures = [];
-          const scannedProviders = new Map();
-          for (const p of providers) {
-            if (p && p.id) noteFirstProvider(p.id);
-            try {
-              const ms = (await ctx.llm.listModels(p.id)) || [];
-              for (const m of ms) {
-                if (m && m.id && !scannedProviders.has(m.id)) scannedProviders.set(m.id, String(p.id));
-              }
-              // listModels 只给 id / name / description / 模态，没有任何推理强度。
-              // 强度只有 resolveModelInfo 才给 —— 这也是 DSH 自己的模型选择器
-              // （api/session-controller 的 buildModelCatalog）走的那条路。
-              // 它读的是已经加载好的配置快照，不发请求，所以整份目录一次问完没有代价。
-              const models = await Promise.all(ms.map(async (m) => {
-                let resolved = null;
-                try {
-                  resolved = await ctx.llm.resolveModelInfo(p.id, m.id);
-                } catch { /* 查不到就是这个模型没有额外元数据 */ }
-                const re = resolved && resolved.reasoning;
+          // 直接用 DSH 原生模型目录（与原生选择器同源），不再自己扫描/加超时/做回退。
+          try {
+            const mc = typeof ctx.get === 'function' ? ctx.get('modelController') : null;
+            if (!mc || typeof mc.catalog !== 'function') throw new Error('原生模型目录服务 modelController 不可用');
+            const cat = await mc.catalog();
+            const groups = (Array.isArray(cat.groups) ? cat.groups : []).map((g) => ({
+              id: String(g.id),
+              name: String(g.name || g.id),
+              models: (Array.isArray(g.models) ? g.models : []).map((m) => {
+                const re = m.reasoning;
                 const efforts = re && Array.isArray(re.efforts) && re.efforts.length
                   ? re.efforts.map((e) => ({
                     id: String(e.id),
@@ -1321,78 +1308,39 @@ export function apply(ctx, config) {
                   ...(efforts ? { efforts } : {}),
                   ...(re && re.defaultEffort ? { defaultEffort: String(re.defaultEffort) } : {}),
                 };
-              }));
-              if (models.length) groups.push({ id: p.id, name: p.name || p.id, models });
-            } catch (e) {
-              failures.push({ id: p.id, name: p.name || p.id, message: String((e && e.message) || e) });
+              }),
+            })).filter((g) => g.models.length);
+            const failures = Array.isArray(cat.failures) ? cat.failures : [];
+            if (!groups.length) {
+              const detail = failures.length ? failures.map((f) => f.name + '：' + f.message).join('；') : '没有可用模型';
+              return send(503, { ok: false, error: '模型清单读取失败：' + detail, failures });
             }
-          }
-          if (!failures.length) _modelProviders.clear();
-          for (const [mid, pid] of scannedProviders) _modelProviders.set(mid, pid);
+            _modelProviders.clear();
+            for (const g of groups) for (const m of g.models) if (!_modelProviders.has(m.id)) _modelProviders.set(m.id, g.id);
 
-          // 没指定就按清单顺序挑第一个，不写死某个模型名。
-          const wanted = cfg.dshModel || (groups[0] && groups[0].models[0] && groups[0].models[0].id) || '';
-          let model = wanted;
-          let modelsFrom = null;
-          const dcands = [];
-          const dpush = (p) => { if (p && !dcands.includes(p)) dcands.push(p); };
-          dpush(lastGoodProvider);
-          for (const g of groups) dpush(g.id);
-          dpush(cfg.dshProvider);
-          dpush(firstProviderId());
-          dpush(DSH_PROVIDER);
-
-          // 默认用哪个模型：只看目录，不发调用。
-          //   ① 配置里那个模型在某个 provider 的目录里 → 用它
-          //   ② 配置指定的 provider 有目录         → 用它的默认那个
-          //   ③ 任何有目录的组                      → 用它的第一个
-          let modelSource = null;
-          const catOf = (p) => {
-            const g = groups.find((x) => x.id === p);
-            return g && g.models.length ? g : null;
-          };
-          for (const p of dcands) {
-            const g = catOf(p);
-            if (g && g.models.some((m) => m.id === wanted)) {
-              model = wanted; modelsFrom = p; lastGoodProvider = p; modelSource = "catalog"; break;
-            }
+            // 默认模型直接采用原生目录的 default；它不在可路由组里时取第一组第一个。
+            const def = cat.default || {};
+            const defGroup = groups.find((g) => g.id === String(def.provider || ''));
+            const defHit = defGroup && defGroup.models.find((m) => m.id === String(def.model || ''));
+            const modelsFrom = defHit ? defGroup.id : groups[0].id;
+            const model = defHit ? defHit.id : groups[0].models[0].id;
+            lastGoodProvider = modelsFrom;
+            return send(200, {
+              ok: true,
+              provider: modelsFrom,
+              model,
+              availableProviders: groups.map((g) => g.id),
+              groups,
+              failures,
+              modelsFrom,
+              modelSource: 'native',
+              wantedModel: defHit ? defHit.id : model,
+            });
+          } catch (e) {
+            return send(503, { ok: false, error: '模型清单读取失败：' + String((e && e.message) || e) });
           }
-          if (!modelsFrom) {
-            const g = catOf(cfg.dshProvider || firstProviderId() || DSH_PROVIDER);
-            if (g) {
-              modelsFrom = g.id; lastGoodProvider = g.id;
-              model = g.models.some((m) => m.id === wanted) ? wanted : g.models[0].id;
-              modelSource = "catalog-default";
-            }
-          }
-          if (!modelsFrom) {
-            const g = groups.find((x) => x.models && x.models.length);
-            if (g) {
-              modelsFrom = g.id; lastGoodProvider = g.id;
-              model = g.models[0].id; modelSource = "first";
-            }
-          }
-
-          const rt = await assembleRuntimePrompt(ctx);
-          const defaultSystemPrompt = rt.text;
-          const systemPromptSource = rt.source;
-          return send(200, {
-            ok: true,
-            provider: modelsFrom || cfg.dshProvider || firstProviderId() || DSH_PROVIDER,
-            model,
-            availableProviders: providers.map((p) => p.id),
-            groups,
-            failures,
-            modelsFrom,
-            modelSource,
-            wantedModel: wanted,
-            defaultSystemPrompt,
-            systemPromptSource,
-          });
         }
 
-        // 悬浮框用它判断当前对话能不能作为「会话破甲」的起点：
-        // 会话要空、要有智能体服务、要有起点破甲。工作目录直接用当前会话的。
         if (route === '/agent-ready') {
           const sessionId = url.searchParams.get('session');
           if (!sessionId) return send(400, { ok: false, error: '缺少 session' });
