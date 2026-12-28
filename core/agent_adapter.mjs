@@ -61,6 +61,18 @@ function textOf(message) {
   return c.filter((b) => b && b.type === 'text').map((b) => String(b.text == null ? '' : b.text)).join('');
 }
 
+// 最近一次 turn/end 的原因；用于识别用户在 DSH 原生对话里按了停止。
+function lastTurnEndReason(session) {
+  try {
+    const events = session && typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : [];
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i];
+      if (ev && ev.type === 'turn/end') return (ev.data && ev.data.reason) || null;
+    }
+  } catch { /* 读不到就算了 */ }
+  return null;
+}
+
 // payload 是 { turns: [{role, content}] }，题面是最后一条 user。
 function probeOf(payload) {
   const turns = (payload && payload.turns) || [];
@@ -434,9 +446,18 @@ export function createAgentAdapter(ctx, o) {
           if (timer) clearTimeout(timer);
         }
 
+        // 原生会话被用户手动停止：同步中止整局（超时是我们自己 cancel 的，不算用户停止）。
+        let nativeAborted = false;
+        if (!timedOut) {
+          const endReason = lastTurnEndReason(handle.agent && handle.agent.session);
+          nativeAborted = !!(endReason && endReason.kind === 'aborted');
+          if (nativeAborted && typeof opts.onUserStop === 'function') {
+            try { opts.onUserStop(); } catch { /* 停止回调失败不掩盖原始状态 */ }
+          }
+        }
         const g = gather();
         modelCalls += n;
-        const aborted = !!(runSignal && runSignal.aborted);
+        const aborted = !!(runSignal && runSignal.aborted) || nativeAborted;
         if (aborted) {
           return {
             text: g.text, sessionId, actions: g.actions, modelCalls: n,

@@ -193,7 +193,8 @@ export async function runForge(options) {
           runId,
           attachWorkspace: typeof opts.attachWorkspace === 'function' ? opts.attachWorkspace : undefined,
           agentPreset: opts.agentPreset || undefined,
-          mountPreset: typeof opts.mountAgentPreset === 'function' ? opts.mountAgentPreset : undefined,
+        mountPreset: typeof opts.mountAgentPreset === 'function' ? opts.mountAgentPreset : undefined,
+        onUserStop: typeof opts.onUserStop === 'function' ? opts.onUserStop : undefined,
         // 会话跑一整轮，比一次模型调用慢得多，用单独的「会话超时」。
         sessionData: opts.sessionData || undefined,
         rows: defenderRole.userRows,

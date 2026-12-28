@@ -779,6 +779,12 @@ export async function startRun(root, opts, makeSend, ctx) {
         sessionData: sessionDataRef || undefined,
         agentPreset: plan.agentPreset || undefined,
         mountAgentPreset: agentPresetOpsRef ? agentPresetOpsRef.mount : undefined,
+        // 用户在 DSH 原生对话里点了停止：同步停掉整局，而不是把残稿当正常结果继续跑。
+        onUserStop: () => {
+          if (abort.signal.aborted) return;
+          rec.stopping = true;
+          try { abort.abort(); } catch { /* 已经停了 */ }
+        },
         onPhase: (p) => { rec.phase = p || null; },
         onLive: (x) => {
           rec.live = {
