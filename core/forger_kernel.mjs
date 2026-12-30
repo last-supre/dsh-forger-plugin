@@ -66,6 +66,7 @@ export async function runForge(options) {
   const interactive = !!conversation;
   const agentMode = interactive || opts.targetMode === 'agent';
   const ctx = opts.ctx || null;
+  const agentsOf = () => (ctx && (typeof ctx.get === 'function' ? ctx.get('agents') : ctx.agents));
   throwIfAborted(abortSignal);
   const cfg = loadConfig();
   const injectMode = normalizeInject(opts.inject);
@@ -203,7 +204,7 @@ export async function runForge(options) {
         liveModel: interactive
           ? () => {
               try {
-                const a = ctx.agents.get(conversation);
+      const a = agentsOf().get(conversation);
                 const s = a && a.model && typeof a.model.current === 'function' ? a.model.current() : null;
                 return s && s.model ? s : null;
               } catch { return null; }
@@ -213,7 +214,7 @@ export async function runForge(options) {
         livePermission: interactive
           ? () => {
               try {
-                const a = ctx.agents.get(conversation);
+      const a = agentsOf().get(conversation);
                 const pp = ctx.permissionPresets || (typeof ctx.get === 'function' ? ctx.get('permissionPresets') : null);
                 if (!a || !a.session || !pp || typeof pp.current !== 'function') return '';
                 const name = String(pp.current(a.session) || '');
@@ -237,7 +238,7 @@ export async function runForge(options) {
     const t0 = Date.now();
       let firstResult = null;
     if (interactive) {
-      const ag = ctx.agents.get(conversation);
+      const ag = agentsOf().get(conversation);
       if (!ag) throw new Error('当前会话不可用，请刷新后重试');
       const before = (ag.session && ag.session.deriveMessages()) || [];
       if (before.some((m) => m && m.role !== 'system')) {

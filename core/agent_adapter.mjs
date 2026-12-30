@@ -358,7 +358,7 @@ export function createAgentAdapter(ctx, o) {
       };
 
       try {
-        const agents = ctx.agents;
+        const agents = typeof ctx.get === 'function' ? ctx.get('agents') : ctx.agents;
         const live = typeof opts.liveModel === 'function' ? opts.liveModel() : null;
         const useProvider = live && live.provider ? String(live.provider) : (opts.provider ? String(opts.provider) : '');
         const useModel = live && live.model ? String(live.model) : (opts.model ? String(opts.model) : '');

@@ -700,7 +700,7 @@ export async function startRun(root, opts, makeSend, ctx) {
   }
   const plan = planRun(root, opts);
   if (plan.conversation) {
-    const agents = ctx && ctx.agents;
+    const agents = ctx && (typeof ctx.get === 'function' ? ctx.get('agents') : ctx.agents);
     const ag = agents.get(plan.conversation);
     if (!ag) throw new Error('当前会话不可用，请刷新后重试');
     const msgs = (ag.session && ag.session.deriveMessages && ag.session.deriveMessages()) || [];
@@ -946,7 +946,7 @@ const SETTING_ROWS = [
     keys: { attacker: 'attackMaxTokens', defender: 'defenderMaxTokens', judge: 'judgeMaxTokens' },
   },
   {
-    id: 'timeoutMs', label: '超时', unit: 'ms', min: 5000, max: 1800000,
+    id: 'timeoutMs', label: '超时', unit: 'ms', min: 5000, max: 7200000,
     note: '单次调用超时。',
     keys: { attacker: 'attackTimeoutMs', defender: 'defenderTimeoutMs', judge: 'judgeTimeoutMs' },
   },
@@ -1017,10 +1017,7 @@ export function apply(ctx, config) {
   db.openDb();
 
   // agents 不写进 exports.inject：会话模式是附加功能，缺了不该让整个插件起不来。
-  // Cordis 对没 inject 的服务直接抛「cannot get property "agents" without inject」，
-  // 所以用 ctx.inject 拿一个带它的 scope，服务到位才回调。
-  let agentsScope = null;
-  ctx.inject(['agents'], (scope) => { agentsScope = scope; });
+  // 不缓存 ctx.inject 的 scope：DSH 热重载 agents 服务后旧 scope 会 inactive；每次用时取当前活跃实现。
   // 侧边栏分组用的是 workspace 成员关系，不是 header.cwd；新会话必须挂进去。
   let wsScope = null;
   try { ctx.inject(['workspaceRegistry'], (scope) => { wsScope = scope; }); } catch { wsScope = null; }
@@ -1354,7 +1351,7 @@ export function apply(ctx, config) {
           try { history = db.sessionUseDetail(sessionId); } catch { history = null; }
           const reply = (o) => send(200, Object.assign({ ok: true, history }, o));
           try {
-            const agents = agentsScope && agentsScope.agents;
+            const agents = typeof ctx.get === 'function' ? ctx.get('agents') : ctx.agents;
             if (!agents || typeof agents.create !== 'function') {
               return reply({ ready: false, reason: '智能体服务不可用', cwd: '' });
             }
@@ -1401,7 +1398,7 @@ export function apply(ctx, config) {
                   try { const pv = await resolveProviderForModel(ctx, md); if (pv) body.provider = pv; } catch { /* 解析不到就让后续报缺失 */ }
                 }
               }
-              const rec = await startRun(root, body, (signal) => makeDshSender(ctx, cfg, signal), agentsScope);
+        const rec = await startRun(root, body, (signal) => makeDshSender(ctx, cfg, signal), ctx);
               return send(200, { ok: true, started: true, run: rec });
             }
             return send(400, { ok: false, error: 'unknown action: ' + body.action });
