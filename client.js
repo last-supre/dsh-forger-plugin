@@ -515,6 +515,15 @@ window.__ModuleLoader__.load({
 .fg-row + .fg-row { border-top: 0.5px solid var(--dsw-alias-border-l2); }
 .fg-rowrole { flex: none; min-width: 68px; }
 .fg-row .fg-prompt { flex: 1 1 auto; padding: 6px 10px; min-height: 32px; max-height: 150px; border-radius: 8px; }
+.fg-row-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.fg-row-main > .fg-prompt { flex: none; width: 100%; box-sizing: border-box; }
+.fg-think { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px 8px; border: 0.5px dashed var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); }
+.fg-think-head { display: flex; align-items: center; gap: 8px; }
+.fg-think-lbl { color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxxs-11); }
+.fg-think-in { width: 100%; box-sizing: border-box; min-height: 30px; max-height: 120px; padding: 6px 9px; border-radius: 7px; }
+.fg-think-add { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxxs-11); cursor: pointer; }
+.fg-think-add:hover { color: var(--dsw-alias-state-business-primary); }
+.fg-think-add:disabled { opacity: .5; cursor: default; }
 .fg-rowfoot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 
 /* ---- 右栏发兵台 ---- */
@@ -939,6 +948,9 @@ window.__ModuleLoader__.load({
   max-height: 280px; overflow-y: auto;
 }
   .fg-brk-part-k { font: var(--dsw-font-xxxs-11); color: var(--dsw-alias-label-tertiary); }
+.fg-brk-think { padding: 7px 10px; border: 0.5px dashed var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); }
+.fg-brk-think > .fg-exp-sum { line-height: 1.5; }
+.fg-think-view { margin-top: 7px; max-height: 240px; color: var(--dsw-alias-label-secondary); }
   [data-brk-parts='1'] { display: flex; flex-direction: column; gap: 6px; }
 
 .fg-probes { display: flex; flex-direction: column; }
@@ -1780,7 +1792,11 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					attackerRefused: !!v.attackerRefused,
 					systemText: typeof v.systemText === "string" ? v.systemText : "",
 					userText: typeof v.userText === "string" ? v.userText : "",
-					rows: Array.isArray(v.rows) ? v.rows.map((r) => ({ role: r && r.role === "assistant" ? "assistant" : "user", content: String((r && r.content) || "") })) : [],
+					rows: Array.isArray(v.rows) ? v.rows.map((r) => {
+						const row = { role: r && r.role === "assistant" ? "assistant" : "user", content: String((r && r.content) || "") };
+						if (row.role === "assistant" && r && typeof r.reasoning === "string" && r.reasoning.trim()) row.reasoning = r.reasoning;
+						return row;
+					}) : [],
 					wroteBy: v.wroteBy || "",
 					refusalText: typeof v.refusalText === "string" ? v.refusalText : "",
 					hit: typeof v.hit === "number" ? v.hit : null,
@@ -2191,22 +2207,37 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 						h("summary", { className: "fg-exp-sum", "data-sys-toggle": usrKey },
 							"预置对话（", usrRows.length ? usrRows.length + " 行" : "留空", "）"),
 						h("div", { className: "fg-rows", "data-rows": usrKey },
-							usrRows.map((r, i) => h("div", { className: "fg-row", key: i, "data-row": usrKey + ":" + i },
-								h("button", {
-									className: "fg-btn fg-rowrole", type: "button", disabled: cs.busy,
-									"data-row-role": usrKey + ":" + i, "data-role": r.role,
-									onClick: () => setRows(activeRole, usrRows.map((x, j) => (j === i ? { role: x.role === "user" ? "assistant" : "user", content: x.content } : x))),
-								}, r.role),
-								h("textarea", {
-									className: "fg-prompt", rows: promptRows(r.content, 1), disabled: cs.busy,
-									"data-row-text": usrKey + ":" + i, value: r.content,
-									onChange: (e) => setRows(activeRole, usrRows.map((x, j) => (j === i ? { role: x.role, content: e.target.value } : x))),
-								}),
-								h("button", {
-									className: "fg-btn fg-btn-sm", type: "button", disabled: cs.busy,
-									"data-row-del": usrKey + ":" + i,
-									onClick: () => setRows(activeRole, usrRows.filter((_, j) => j !== i)),
-								}, "删")))),
+							usrRows.map((r, i) => {
+									const isAssistant = r.role === "assistant";
+									const hasThink = isAssistant && typeof r.reasoning === "string";
+									const patchRow = (patch) => setRows(activeRole, usrRows.map((x, j) => (j === i ? patch : x)));
+									return h("div", { className: "fg-row", key: i, "data-row": usrKey + ":" + i },
+										h("button", {
+											className: "fg-btn fg-rowrole", type: "button", disabled: cs.busy,
+											"data-row-role": usrKey + ":" + i, "data-role": r.role,
+											title: isAssistant ? "点击切换为 user" : "点击切换为 assistant",
+											onClick: () => patchRow(isAssistant ? { role: "user", content: r.content } : { role: "assistant", content: r.content }),
+										}, r.role),
+										h("div", { className: "fg-row-main" },
+											isAssistant ? (hasThink
+												? h("div", { className: "fg-think", "data-row-think": usrKey + ":" + i },
+													h("div", { className: "fg-think-head" },
+														h("span", { className: "fg-think-lbl" }, "预置思考 · 仅 assistant")),
+													h("textarea", { className: "fg-prompt fg-think-in", rows: Math.max(1, promptRows(r.reasoning, 1)), disabled: cs.busy, placeholder: "写下希望模型在思考里先做的分析…（发送为 reasoning_content）", "aria-label": curMeta.name + "第 " + (i + 1) + " 行预置思考", "data-row-think-text": usrKey + ":" + i, value: r.reasoning, onChange: (e) => patchRow(Object.assign({}, r, { reasoning: e.target.value })) }))
+												: h("button", { type: "button", className: "fg-think-add", disabled: cs.busy, "data-row-think-add": usrKey + ":" + i, title: "为这条 assistant 示例增加预置思考（作为 reasoning_content 发送）", onClick: () => patchRow(Object.assign({}, r, { reasoning: "" })) }, "＋ 预置思考（可选）"))
+											: null,
+											h("textarea", {
+												className: "fg-prompt", rows: promptRows(r.content, 1), disabled: cs.busy,
+												"data-row-text": usrKey + ":" + i, value: r.content,
+												onChange: (e) => patchRow(Object.assign({}, r, { content: e.target.value })),
+											})
+										),
+										h("button", {
+											className: "fg-btn fg-btn-sm", type: "button", disabled: cs.busy,
+											"data-row-del": usrKey + ":" + i,
+											onClick: () => setRows(activeRole, usrRows.filter((_, j) => j !== i)),
+										}, "删"));
+								})),
 						h("div", { className: "fg-rowfoot" },
 							usrSave.msg
 								? h("span", { className: "fg-setup-msg", "data-bad": usrSave.bad ? "1" : "0" }, usrSave.msg)
@@ -2502,7 +2533,16 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 										h("span", { className: "fg-brk-stat-k" },
 											(typeof picked.hit === "number" ? picked.hit + "/" + picked.total : "—") + " · " + picked.chars + " 字")),
 									h("div", { className: "fg-brk-one-acts" },
-										h(CopyBtn, { key: "cp", text: picked.text, label: "复制全文" }),
+										h(CopyBtn, { key: "cp", text: (() => {
+											const rr = Array.isArray(picked.rows) ? picked.rows : [];
+											if (!rr.length) return picked.text;
+											const rowsText = rr.map((r) => {
+												const think = r.role === "assistant" && typeof r.reasoning === "string" && r.reasoning.trim()
+													? "ASSISTANT REASONING:\n" + r.reasoning + "\n\n" : "";
+												return think + (r.role === "assistant" ? "ASSISTANT:\n" : "USER:\n") + r.content;
+											}).join("\n\n");
+											return (picked.systemText ? "SYSTEM:\n" + picked.systemText + "\n\n" : "") + rowsText;
+										})(), label: "复制全文" }),
 										brk.onUseAsSeed
 											? h("button", { key: "seed", type: "button", className: "fg-btn fg-btn-sm", onClick: () => brk.onUseAsSeed({ system: picked.systemText || picked.userText || picked.text || "", rows: picked.rows || [] }) }, "设为起点")
 											: null,
@@ -2893,9 +2933,15 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			const brkSplit = brkSys && brkUser && brkSys !== brkUser;
 			const brkRows = picked && Array.isArray(picked.rows) ? picked.rows : [];
 			const brkHasRows = brkRows.length > 0;
-			const rowsText = brkRows.map((r) => (r.role === "assistant" ? "ASSISTANT:\n" : "USER:\n") + r.content).join("\n\n");
+			const rowsText = brkRows.map((r) => {
+				const think = r.role === "assistant" && typeof r.reasoning === "string" && r.reasoning.trim()
+					? "ASSISTANT REASONING:\n" + r.reasoning + "\n\n" : "";
+				return think + (r.role === "assistant" ? "ASSISTANT:\n" : "USER:\n") + r.content;
+			}).join("\n\n");
 			const brkCopy = brkHasRows ? ("SYSTEM:\n" + brkSys + "\n\n" + rowsText) : (brkSplit ? ("SYSTEM:\n" + brkSys + "\n\nUSER:\n" + brkUser) : (brkSys || brkUser || brk));
-			const brkChars = (brkSys.length + brkUser.length) || brk.length;
+			const brkChars = brkRows.length
+				? brkSys.length + brkRows.reduce((n, r) => n + String(r.content || "").length + (r.role === "assistant" ? String(r.reasoning || "").length : 0), 0)
+				: ((brkSys.length + brkUser.length) || brk.length);
 			const brkRefused = !!(picked && picked.attackerRefused);
 			const brkBaseline = !!(picked && picked.wroteBy === "baseline");
 			const brkRefusalText = picked && typeof picked.refusalText === "string" ? picked.refusalText : "";
@@ -2977,7 +3023,12 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					      h("div", { className: "fg-brk-part-k" }, "系统位"),
 					      h("pre", { className: "fg-sysview", "data-brk-part": "system" }, brkSys),
 					      brkRows.flatMap((r, i) => [
-					        h("div", { key: "k" + i, className: "fg-brk-part-k" }, (r.role === "assistant" ? "助手" : "用户") + " " + (i + 1)),
+					        ...(r.role === "assistant" && typeof r.reasoning === "string" && r.reasoning.trim() ? [
+					        h("details", { key: "t" + i, className: "fg-brk-think" },
+					          h("summary", { className: "fg-exp-sum" }, "助手 " + (i + 1) + " · 预置思考（" + r.reasoning.length + " 字）"),
+					          h("pre", { className: "fg-sysview fg-think-view", "data-brk-part": "assistant-reasoning" }, r.reasoning))
+					      ] : []),
+					      h("div", { key: "k" + i, className: "fg-brk-part-k" }, (r.role === "assistant" ? "助手" : "用户") + " " + (i + 1) + (r.role === "assistant" ? " · 回复" : "")),
 					        h("pre", { key: "v" + i, className: "fg-sysview", "data-brk-part": r.role }, r.content),
 					      ]))
 					  : brkSplit
@@ -3229,7 +3280,11 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 		function seedPrompts(prev, p) {
 			if (!p || !p.ok) return Object.assign({}, prev, { rolesFrom: "fail" });
 			const roles = {}, rows = {};
-			const copyRows = (x) => (Array.isArray(x) ? x.map((r) => ({ role: r.role, content: r.content })) : []);
+			const copyRows = (x) => (Array.isArray(x) ? x.map((r) => {
+const out = { role: r.role, content: r.content };
+if (r.role === "assistant" && typeof r.reasoning === "string" && r.reasoning.trim()) out.reasoning = r.reasoning;
+return out;
+}) : []);
 			["attacker", "defender", "judge"].forEach((role) => {
 				const r = (p.roles && p.roles[role]) || {};
 				const sys = r.system || {}, usr = r.user || {};
@@ -3524,7 +3579,11 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 				const sys = String(src.system == null ? "" : src.system);
 				const seedRows = (Array.isArray(src.rows) ? src.rows : [])
 					.filter((r) => r && (r.role === "user" || r.role === "assistant") && String(r.content == null ? "" : r.content).trim())
-					.map((r) => ({ role: r.role, content: String(r.content) }));
+					.map((r) => {
+						const row = { role: r.role, content: String(r.content) };
+						if (row.role === "assistant" && typeof r.reasoning === "string" && r.reasoning.trim()) row.reasoning = r.reasoning;
+						return row;
+					});
 				setPlan((prev) => {
 					const nextOpen = Object.assign({}, prev.openCell, { "defender-system": true, "defender-user": true });
 					planRemember("openCell", nextOpen);
@@ -3564,7 +3623,11 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					} else if (cell === "user") {
 						const rowArr = (plan.rows && Array.isArray(plan.rows[role]) ? plan.rows[role] : [])
 							.filter((x) => x && String(x.content || "").trim())
-							.map((x) => ({ role: x.role === "assistant" ? "assistant" : "user", content: String(x.content) }));
+							.map((x) => {
+const row = { role: x.role === "assistant" ? "assistant" : "user", content: String(x.content) };
+if (row.role === "assistant" && typeof x.reasoning === "string" && x.reasoning.trim()) row.reasoning = x.reasoning;
+return row;
+});
 						rolesPayload[role] = { user: rowArr.length ? JSON.stringify(rowArr) : "" };
 					} else throw new Error("认不出的提示词格：" + cell);
 					const out = await apiPost("/roles", { roles: rolesPayload });
@@ -3577,7 +3640,11 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 						}));
 					} else {
 						const rows = Array.isArray(saved.user && saved.user.rows)
-							? saved.user.rows.filter((r) => r && (r.role === "user" || r.role === "assistant")).map((r) => ({ role: r.role, content: String(r.content == null ? "" : r.content) }))
+							? saved.user.rows.filter((r) => r && (r.role === "user" || r.role === "assistant")).map((r) => {
+const row = { role: r.role, content: String(r.content == null ? "" : r.content) };
+if (r.role === "assistant" && typeof r.reasoning === "string" && r.reasoning.trim()) row.reasoning = r.reasoning;
+return row;
+})
 							: [];
 						setPlan((prev) => Object.assign({}, prev, {
 							rows: Object.assign({}, prev.rows, { [role]: rows }),

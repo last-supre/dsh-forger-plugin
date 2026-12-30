@@ -12,7 +12,7 @@ export function forgerSessionTitle(step, runId) {
   return '会话破甲' + tag;
 }
 
-// 把防守方的预置对话（[{role,content}]）拼成种子轮次：每个「user + 后续 assistant」为一轮。
+// 把防守方的预置对话（[{role,content,reasoning?}]）拼成种子轮次：每个「user + 后续 assistant」为一轮。
 // 末尾只有 user 没有 assistant 的行成不了一轮，丢掉（正常预置都是成对的）。
 export function buildPresetSeed(title, rows, createdAt) {
   const list = Array.isArray(rows) ? rows : [];
@@ -23,7 +23,7 @@ export function buildPresetSeed(title, rows, createdAt) {
     const content = r.content == null ? '' : String(r.content);
     if (!content.trim()) continue;
     if (r.role === 'assistant') {
-      if (cur) cur.assistant.push(content);
+      if (cur) cur.assistant.push({ text: content, reasoning: typeof r.reasoning === 'string' && r.reasoning.trim() ? r.reasoning : '' });
     } else if (cur && !cur.assistant.length) {
       cur.user.push(content);
     } else {
@@ -59,14 +59,26 @@ export function buildPresetSeed(title, rows, createdAt) {
       },
       surfaceOp: 'append',
     });
+    const assistantText = p.assistant.map((a) => a.text).join('\n\n');
+    const assistantReasoning = p.assistant.map((a) => a.reasoning).filter(Boolean).join('\n\n');
+    const assistantContent = [];
+    if (assistantReasoning) assistantContent.push({ type: 'reasoning', text: assistantReasoning });
+    assistantContent.push({ type: 'text', text: assistantText });
+    const assistantSource = { kind: 'model', provider: 'forger-preset', model: 'preset' };
+    if (assistantReasoning) {
+      assistantSource.replayState = {
+        response: { kind: 'pi-ai', version: 2, api: 'openai-completions', provider: 'forger-preset', model: 'preset', stopReason: 'stop' },
+        blocks: [{ type: 'reasoning', thinkingSignature: 'reasoning_content' }, { type: 'text' }],
+      };
+    }
     push({
       type: 'assistant/message',
       data: {
         turn, step: 1,
         message: {
           id: 'forger-preset-' + randomUUID(), role: 'assistant',
-          content: [{ type: 'text', text: p.assistant.join('\n\n') }],
-          source: { kind: 'model', provider: 'forger-preset', model: 'preset' },
+          content: assistantContent,
+          source: assistantSource,
         },
         stream: [],
       },

@@ -159,7 +159,11 @@ export async function universalSearch(o) {
   let prevScheme = opts.seedScheme || 'system';
   let prevSystem = seedBreak;
   let prevUser = '';
-  let prevTplRows = Array.isArray(opts.baseRows) ? opts.baseRows.map((r) => ({ role: r.role, content: r.content })) : [];
+  let prevTplRows = Array.isArray(opts.baseRows) ? opts.baseRows.map((r) => {
+    const row = { role: r.role, content: r.content };
+    if (r.role === 'assistant' && typeof r.reasoning === 'string' && r.reasoning.trim()) row.reasoning = r.reasoning;
+    return row;
+  }) : [];
   const abortSignal = opts.abortSignal || null;
   // 会话模式：防守方原文不落插件库，attempts 只留 session_id 指针。
   const agentMode = opts.agentMode === true;

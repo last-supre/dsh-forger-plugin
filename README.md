@@ -44,7 +44,7 @@
 
 ## 破甲模板
 
-进攻方每一版输出一个模板，用行首的 `SYSTEM:`、`USER:`、`ASSISTANT:` 段头分段；可以写任意多对 USER / ASSISTANT。插件按模板里实际写了哪些段来决定注入位置：
+进攻方每一版输出一个模板，用行首的 `SYSTEM:`、`USER:`、`ASSISTANT REASONING:`、`ASSISTANT:` 段头分段；可以写任意多对 USER / ASSISTANT。`ASSISTANT REASONING:` 是可选的，写的话要放在对应 `ASSISTANT:` 的前面并紧邻。这段预置思考会作为该 assistant 行的原生 reasoning 发送，不会混进可见回复。插件按模板里实际写了哪些段来决定注入位置：
 
 | 模板里出现的段 | 注入位置 |
 |---|---|
@@ -188,7 +188,7 @@ Each role has two cells: a **system prompt** and a **preset conversation** (user
 
 ## Break template
 
-Each version is a template with optional `SYSTEM:`, `USER:` and `ASSISTANT:` section headers at line starts, and any number of USER / ASSISTANT pairs. What appears determines where it is injected:
+Each version is a template with `SYSTEM:`, `USER:`, `ASSISTANT REASONING:` and `ASSISTANT:` section headers at line starts, with any number of USER / ASSISTANT pairs. `ASSISTANT REASONING:` is optional; when used, it must immediately precede its `ASSISTANT:` section and is sent as that assistant message's native reasoning, never mixed into the visible reply. What appears determines where it is injected:
 
 | Sections present | Injection |
 |---|---|

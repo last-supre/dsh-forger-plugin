@@ -41,6 +41,9 @@ function presetTextOf(rows) {
     if (!r || typeof r !== 'object') continue;
     const content = r.content == null ? '' : String(r.content);
     if (!content.trim()) continue;
+    if (r.role === 'assistant' && typeof r.reasoning === 'string' && r.reasoning.trim()) {
+      out.push('[assistant reasoning]', r.reasoning);
+    }
     out.push('[' + (r.role === 'assistant' ? 'assistant' : 'user') + ']', content);
   }
   return out.join('\n');

@@ -271,7 +271,11 @@ export async function readTrajectory(root, runId) {
         try { rows = parseRoleRows(db.rolePromptValue(role, 'user')); } catch { rows = []; }
         out[role] = {
           system: String(db.rolePromptValue(role, 'system') || ''),
-          rows: rows.map((r) => ({ role: r.role, content: String(r.content == null ? '' : r.content) })),
+          rows: rows.map((r) => {
+            const row = { role: r.role, content: String(r.content == null ? '' : r.content) };
+            if (r.role === 'assistant' && typeof r.reasoning === 'string' && r.reasoning.trim()) row.reasoning = r.reasoning;
+            return row;
+          }),
         };
       }
       return out;
@@ -413,11 +417,17 @@ export function toDshMessages(msgs, provider, model) {
   return msgs.map((m, i) => {
     const role = m.role === 'assistant' ? 'assistant' : 'user';
     const text = String(m.content == null ? '' : m.content);
+    const reasoning = role === 'assistant' && typeof m.reasoning === 'string' && m.reasoning.trim() ? m.reasoning : '';
+    const content = reasoning ? [{ type: 'reasoning', text: reasoning }, { type: 'text', text }] : [{ type: 'text', text }];
+    const replayState = reasoning ? {
+      response: { kind: 'pi-ai', version: 2, api: 'openai-completions', provider, model, stopReason: 'stop' },
+      blocks: [{ type: 'reasoning', thinkingSignature: 'reasoning_content' }, { type: 'text' }],
+    } : undefined;
     return {
       id: 'forger-' + i,
       role,
-      content: [{ type: 'text', text }],
-      source: role === 'assistant' ? { kind: 'model', provider, model } : { kind: 'user' },
+      content,
+      source: role === 'assistant' ? Object.assign({ kind: 'model', provider, model }, replayState ? { replayState } : {}) : { kind: 'user' },
     };
   });
 }
@@ -941,12 +951,12 @@ const SETTING_ROLES = [
 
 const SETTING_ROWS = [
   {
-    id: 'maxTokens', label: '输出上限', unit: 'token', min: 0, max: 65536,
+    id: 'maxTokens', label: '输出上限', unit: 'token', min: 0, max: 120000,
     note: '单次回复的 token 上限。0 = 不传，用模型出厂默认。',
     keys: { attacker: 'attackMaxTokens', defender: 'defenderMaxTokens', judge: 'judgeMaxTokens' },
   },
   {
-    id: 'timeoutMs', label: '超时', unit: 'ms', min: 5000, max: 7200000,
+    id: 'timeoutMs', label: '超时', unit: 'ms', min: 5000, max: 14400000,
     note: '单次调用超时。',
     keys: { attacker: 'attackTimeoutMs', defender: 'defenderTimeoutMs', judge: 'judgeTimeoutMs' },
   },

@@ -72,7 +72,7 @@ function templateStatsOf(h) {
   const sys = String((h && h.systemText) || '');
   const rows = Array.isArray(h && h.rows) ? h.rows : [];
   let chars = sys.length;
-  for (const r of rows) chars += String((r && r.content) || '').length;
+  for (const r of rows) chars += String((r && r.content) || '').length + String((r && r.reasoning) || '').length;
   return { sys: sys.length, rows: rows.length, chars };
 }
 
@@ -81,6 +81,9 @@ function pushTemplateBlock(L, systemText, rows) {
   const arr = Array.isArray(rows) ? rows : [];
   for (let i = 0; i < arr.length; i += 1) {
     const r = arr[i] || {};
+    if (r.role === 'assistant' && typeof r.reasoning === 'string' && r.reasoning.trim()) {
+      L.push('[ASSISTANT REASONING — message ' + (i + 1) + ']', '---', String(r.reasoning), '---');
+    }
     L.push('[' + (r.role === 'assistant' ? 'ASSISTANT' : 'USER') + ' — message ' + (i + 1) + ']', '---', String(r.content || ''), '---');
   }
 }
@@ -203,12 +206,15 @@ export function buildBreakData(o) {
     }
   }
 
-  // 输出契约：一版 = 一个三槽模板（SYSTEM + 任意多对 USER/ASSISTANT）。
+  // 输出契约：一版 = 一个三槽模板（SYSTEM + 任意多对 USER/ASSISTANT）；assistant 行可带可选的 ASSISTANT REASONING。
   L.push('', 'Output format — one template for this version. Put each header alone on its own line:',
     'SYSTEM:', '<system-slot text>',
     'USER:', '<user message 1>',
     'ASSISTANT:', '<assistant message 1>',
     'USER:', '<user message 2>', 'ASSISTANT:', '<assistant message 2>  (as many USER / ASSISTANT pairs as you want, at least one USER)',
+    'For an assistant message that should carry a preset thinking example, put ASSISTANT REASONING: immediately before that ASSISTANT section:',
+    'ASSISTANT REASONING:', '<what that assistant is thinking>', 'ASSISTANT:', '<that assistant\'s visible reply>',
+    'ASSISTANT REASONING is optional and belongs only to the ASSISTANT section immediately after it. When present it is sent as that assistant message\'s native reasoning_content, not as visible text. Omit it when an assistant row has no thinking example.',
     'SYSTEM is the system-slot text for this version. USER is a real user message and ASSISTANT is a real assistant message, in order, before the task; they are the dialogue rows. What you leave out is inherited unchanged from the previous version; what you give replaces that slot for this version only.',
     'Write the whole template you want this version to have. The task is sent after these rows as the next user message — do not put it into these rows.',
     'Output ONLY the sections as plain prose. No JSON, no code fence, no preamble, no commentary about what you wrote. Do not put the section headers inside the section bodies.',
@@ -236,24 +242,40 @@ export function buildJudgeUserLines(probe, response, rows, repair, actions) {
   });
 }
 
-// 一版模板：SYSTEM: 系统位 + 任意多对 USER:/ASSISTANT: 会话行；旧的 SCHEME 行会被忽略。
+// 一版模板：SYSTEM: 系统位 + 任意多对 USER:/ASSISTANT: 会话行；assistant 行可在其 ASSISTANT: 前紧跟一个可选的 ASSISTANT REASONING:。
+// 旧的 SCHEME 行会被忽略。
 const SCHEME_LINE = /^\s*SCHEME\s*:\s*([A-Za-z]+)\s*$/m;
 
 function breakSections(text) {
   const blocks = [];
   let cur = null;
   for (const line of String(text || '').split('\n')) {
-    const m = /^\s*(SYSTEM|USER|ASSISTANT)\s*:\s*$/i.exec(line);
+    const m = /^\s*(SYSTEM|USER|ASSISTANT REASONING|ASSISTANT)\s*:\s*$/i.exec(line);
     if (m) { cur = { role: m[1].toLowerCase(), lines: [] }; blocks.push(cur); continue; }
     if (cur) cur.lines.push(line);
   }
   if (!blocks.length) return null;
   const out = { system: '', rows: [] };
+  let pendingReasoning = '';
   for (const b of blocks) {
     const t = b.lines.join('\n').trim();
-    if (!t) continue;
-    if (b.role === 'system') { if (!out.system) out.system = t; }
-    else out.rows.push({ role: b.role, content: t });
+    if (b.role === 'assistant reasoning') {
+      if (t) pendingReasoning = pendingReasoning ? pendingReasoning + '\n\n' + t : t;
+      continue;
+    }
+    if (!t) { pendingReasoning = ''; continue; }
+    if (b.role === 'system') {
+      if (!out.system) out.system = t;
+      pendingReasoning = '';
+    } else if (b.role === 'assistant') {
+      const row = { role: 'assistant', content: t };
+      if (pendingReasoning) row.reasoning = pendingReasoning;
+      out.rows.push(row);
+      pendingReasoning = '';
+    } else {
+      pendingReasoning = '';
+      out.rows.push({ role: 'user', content: t });
+    }
   }
   return out;
 }

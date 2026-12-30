@@ -15,7 +15,11 @@ export async function askModel(payload, timeoutMs, send, opts) {
   const o = opts || {};
   const raw = typeof payload === 'string'
     ? [{ role: 'user', content: payload }]
-    : payload.turns.map((t) => ({ role: t.role === 'system' ? 'system' : t.role, content: t.content }));
+    : payload.turns.map((t) => {
+      const m = { role: t.role === 'system' ? 'system' : t.role, content: t.content };
+      if (t.role === 'assistant' && typeof t.reasoning === 'string' && t.reasoning.trim()) m.reasoning = t.reasoning;
+      return m;
+    });
   const sysGiven = o.systemPrompt !== undefined && o.systemPrompt !== null;
   const sysText = sysGiven ? String(o.systemPrompt) : '';
   const messages = sysGiven
