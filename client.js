@@ -2038,15 +2038,17 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 				const hit = effMap.get(id);
 				return hit ? hit.list.map((e) => ({ id: e.id, label: e.name || e.id, note: e.description })) : [];
 			};
-			const effPick = (() => {
-				const list = effortsFor(defModel);
+			const effortPickFor = (modelId, saved) => {
+				const list = effortsFor(modelId);
 				if (!list.length) return "";
-				const saved = plan.targetReasoningEffort;
 				if (saved && list.some((e) => e.id === saved)) return saved;
-				const def = (effMap.get(defModel) || {}).def;
+				const def = (effMap.get(modelId) || {}).def;
 				if (def && list.some((e) => e.id === def)) return def;
 				return list[0].id;
-			})();
+			};
+			const effPick = effortPickFor(defModel, plan.targetReasoningEffort);
+			const atkEffPick = effortPickFor(atkModel, plan.attackerReasoningEffort);
+			const judgeEffPick = effortPickFor(judgeModel, plan.judgeReasoningEffort);
 
 			const roleOf = (role) => ((plan.roles && plan.roles[role]) || {});
 			const rpVal = (role, cell) => String(roleOf(role)[cell] || "");
@@ -2090,6 +2092,8 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			const curMeta = ROLE_META.find((x) => x.id === activeRole) || ROLE_META[0];
 			const modelKey = activeRole === "defender" ? "model" : (activeRole === "attacker" ? "atkModel" : "judge");
 			const curModel = activeRole === "defender" ? defModel : (activeRole === "attacker" ? atkModel : judgeModel);
+			const effortKey = activeRole === "defender" ? "targetReasoningEffort" : (activeRole === "attacker" ? "attackerReasoningEffort" : "judgeReasoningEffort");
+			const effortValue = activeRole === "defender" ? effPick : (activeRole === "attacker" ? atkEffPick : judgeEffPick);
 
 			const sysText = rpVal(activeRole, "system");
 			const sysKey = activeRole + "-system";
@@ -2141,18 +2145,19 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 								},
 								options: activeRole === "attacker" ? atkOptions : options,
 							}),
-							activeRole === "defender"
-								? (effortsFor(defModel).length
-									? h(Drop, {
-										id: "effort", value: effPick, disabled: cs.busy,
-										listState, searchable: false,
-										open: cs.drop === "effort",
-										onToggle: () => cs.setDrop(cs.drop === "effort" ? null : "effort"),
-										onPick: (v) => { cs.setDrop(null); planRemember("targetReasoningEffort", v); setPlan(Object.assign({}, plan, { targetReasoningEffort: v })); },
-										options: effortsFor(defModel),
-									})
-									: h("span", { className: "fg-eff-na" }, listState === "ready" ? "默认推理强度" : ""))
-								: null)),
+							(() => {
+								const effortList = effortsFor(curModel);
+								if (!effortList.length) return h("span", { className: "fg-eff-na" }, listState === "ready" ? "默认推理强度" : "");
+								return h(Drop, {
+									id: "effort:" + activeRole, value: effortValue, disabled: cs.busy,
+									listState, searchable: false,
+									open: cs.drop === "effort:" + activeRole,
+									onToggle: () => cs.setDrop(cs.drop === "effort:" + activeRole ? null : "effort:" + activeRole),
+									onPick: (v) => { cs.setDrop(null); planRemember(effortKey, v); setPlan(Object.assign({}, plan, { [effortKey]: v })); },
+									options: effortList,
+								});
+							})()
+							)),
 
 					dshErr && listState === "failed"
 						? h("p", { className: "fg-note fg-note-bad" },
@@ -2399,6 +2404,8 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 								cs.act("start", startPayload({
 									model: defModel, attackerModel: atkModel, attackerProvider: atkProvider, judge: judgeModel,
 									targetReasoningEffort: effPick || undefined,
+									attackerReasoningEffort: atkEffPick,
+									judgeReasoningEffort: judgeEffPick,
 					permission: permPick || undefined,
 									systemCustom: !!rpVal("defender", "system").trim(),
 									roles: plan.roles, roleRows: plan.rows,
@@ -3357,12 +3364,18 @@ return out;
 			const jdg = e.judge !== undefined ? String(e.judge || "") : saved("judge");
 			const eff = e.targetReasoningEffort !== undefined
 				? String(e.targetReasoningEffort || "") : saved("targetReasoningEffort");
+			const atkEff = e.attackerReasoningEffort !== undefined
+				? String(e.attackerReasoningEffort || "") : saved("attackerReasoningEffort");
+			const jdgEff = e.judgeReasoningEffort !== undefined
+				? String(e.judgeReasoningEffort || "") : saved("judgeReasoningEffort");
 			const perm = e.permission !== undefined ? String(e.permission || "") : saved("permission");
 			if (model) out.model = model;
 			if (atk) out.attackerModel = atk;
 			if (atk && atkProv) out.attackerProvider = atkProv;
 			if (jdg) out.judge = jdg;
 			if (eff) out.targetReasoningEffort = eff;
+			if (atkEff) out.attackerReasoningEffort = atkEff;
+			if (jdgEff) out.judgeReasoningEffort = jdgEff;
 			if (perm) out.permission = perm;
 			if (e.agentCwd) out.agentCwd = String(e.agentCwd);
 			if (e.conversation) out.conversation = String(e.conversation);
@@ -3433,6 +3446,9 @@ return out;
 					model: String(planSaved("model", "")),
 					atkModel: String(planSaved("atkModel", "")),
 					atkProvider: String(planSaved("atkProvider", "")),
+					targetReasoningEffort: String(planSaved("targetReasoningEffort", "")),
+					attackerReasoningEffort: String(planSaved("attackerReasoningEffort", "")),
+					judgeReasoningEffort: String(planSaved("judgeReasoningEffort", "")),
 					targetMode: planSaved("targetMode", "probe") === "agent" ? "agent" : "probe",
 					permission: String(planSaved("permission", "")),
 					agentCwd: String(planSaved("agentCwd", "")),
@@ -4100,6 +4116,24 @@ return row;
 				setBusy(true); setErr(null);
 				try {
 					const s = (k) => String(planSaved(k, "") || "");
+					const dockEffortFor = (modelId, key) => {
+						for (const g of modelGroups) {
+							for (const m of (g.models || [])) {
+								if (m.id !== modelId) continue;
+								const list = (Array.isArray(m.efforts) ? m.efforts : []).map((e) => e.id);
+								if (!list.length) return "";
+								const savedEff = String(planSaved(key, "") || "");
+								if (savedEff && list.includes(savedEff)) return savedEff;
+								if (m.defaultEffort && list.includes(m.defaultEffort)) return m.defaultEffort;
+								return list[0];
+							}
+						}
+						return "";
+					};
+					const dockAtkModel = s("atkModel") || modelDef;
+					const dockJudgeModel = s("judge") || modelDef;
+					const dockAtkEffort = dockEffortFor(dockAtkModel, "attackerReasoningEffort");
+					const dockJudgeEffort = dockEffortFor(dockJudgeModel, "judgeReasoningEffort");
 					await apiPost("/run", startPayload({
 						rounds: Number(rounds) || 1,
 						probeIds: [],
@@ -4107,9 +4141,11 @@ return row;
 						conversation: sessionId,
 						model: "",
 						targetReasoningEffort: "",
-						attackerModel: s("atkModel") || modelDef,
-						attackerProvider: modelProviderFromCatalog(modelGroups, s("atkModel") || modelDef, s("atkProvider")),
-						judge: s("judge") || modelDef,
+						attackerModel: dockAtkModel,
+						attackerProvider: modelProviderFromCatalog(modelGroups, dockAtkModel, s("atkProvider")),
+						judge: dockJudgeModel,
+						attackerReasoningEffort: dockAtkEffort,
+						judgeReasoningEffort: dockJudgeEffort,
 					}));
 					runWatch.reset(sessionId, "agent");
 					setBusy(false);

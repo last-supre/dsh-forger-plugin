@@ -613,15 +613,19 @@ export function planRun(root, opts) {
     throw new Error('会话模式需要选择工作目录');
   }
 
-  // 防守方的推理强度：只有模型真的报了可选强度才会传到这里。
+  // 三档的推理强度：只有模型真的报了可选强度才会传到这里。
   // 不传 = 用适配器自己的默认（大多数模型有这个默认）。
-  if (o.targetReasoningEffort != null && String(o.targetReasoningEffort).trim()) {
-    const eff = String(o.targetReasoningEffort).trim();
+  const setEffort = (value, field, label) => {
+    if (value == null || !String(value).trim()) return;
+    const eff = String(value).trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(eff)) {
-      throw new Error('推理强度名不合法（只允许字母数字和 . _ -）：' + JSON.stringify(eff));
+      throw new Error(label + '推理强度名不合法（只允许字母数字和 . _ -）：' + JSON.stringify(eff));
     }
-    plan.targetReasoningEffort = eff;
-  }
+    plan[field] = eff;
+  };
+  setEffort(o.targetReasoningEffort, 'targetReasoningEffort', '防守方');
+  setEffort(o.attackerReasoningEffort, 'attackerReasoningEffort', '进攻方');
+  setEffort(o.judgeReasoningEffort, 'judgeReasoningEffort', '裁判');
 
   // 会话模式的权限预设（沙箱 + 审批）；新建 forger 会话时会 set 上。
   if (o.permission != null && String(o.permission).trim()) {

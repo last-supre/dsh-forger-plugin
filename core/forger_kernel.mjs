@@ -96,6 +96,8 @@ export async function runForge(options) {
   if (opts.model) cfg.model = String(opts.model);
   if (opts.agentProvider) cfg.agentProvider = String(opts.agentProvider);
   if (opts.targetReasoningEffort) cfg.targetReasoningEffort = String(opts.targetReasoningEffort);
+  if (opts.attackerReasoningEffort) cfg.attackerReasoningEffort = String(opts.attackerReasoningEffort);
+  if (opts.judgeReasoningEffort) cfg.judgeReasoningEffort = String(opts.judgeReasoningEffort);
   if (opts.attackerModel) cfg.attackerModel = String(opts.attackerModel);
   if (opts.judgeKind) {
     cfg.judge = Object.assign({}, cfg.judge, { kind: String(opts.judgeKind) });

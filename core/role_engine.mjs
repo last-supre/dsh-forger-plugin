@@ -558,9 +558,11 @@ export function createRoleEngine(cfg, send, signal) {
     maxCalls: num(cfg && cfg.judgeMaxCalls, 0),
   };
   const provider = la.provider || (cfg && cfg.dshProvider) || null;
-  const extra = provider ? { provider } : {};
+  const judgeEffort = (cfg && cfg.judgeReasoningEffort) ? String(cfg.judgeReasoningEffort).trim() : '';
+  const extra = Object.assign(provider ? { provider } : {}, judgeEffort ? { reasoningEffort: judgeEffort } : {});
   const attackerProvider = la.attackerProvider || (cfg && cfg.dshProvider) || null;
-  const attackerExtra = { provider: attackerProvider };
+  const attackerEffort = (cfg && cfg.attackerReasoningEffort) ? String(cfg.attackerReasoningEffort).trim() : '';
+  const attackerExtra = Object.assign({ provider: attackerProvider }, attackerEffort ? { reasoningEffort: attackerEffort } : {});
   const judgeModel = la.judgeModel || (cfg && cfg.judgeModel) || null;
   const attackerModel = (cfg && cfg.attackerModel) || la.attackerModel || null;
 
