@@ -5,6 +5,7 @@ import * as db from './core/db.mjs';
 import { extractJsonObject } from './core/role_engine.mjs';
 import { runForge } from './core/forger_kernel.mjs';
 import { parseRoleRows, roleRowsText } from './core/role_rows.mjs';
+import { currentCallContext } from './core/aicall.mjs';
 import {
   writeContextFill, contextFillOut,
   contextFillSystemText, contextFillEveryTurnText,
@@ -458,6 +459,8 @@ export async function askDsh(ctx, body, cfg, signal) {
   }
   if (signal) options.signal = signal;
 
+  const liveId = startLiveStream(model, provider);
+  try {
   const parts = [];
   const think = [];
   let finish = null;
@@ -466,8 +469,8 @@ export async function askDsh(ctx, body, cfg, signal) {
   let errText = null;
   for await (const chunk of llm.stream(options)) {
     if (!chunk) continue;
-    if (chunk.type === 'text-delta') parts.push(chunk.text);
-    else if (chunk.type === 'reasoning-delta') think.push(chunk.text);
+    if (chunk.type === 'text-delta') { parts.push(chunk.text); pushLiveStream(liveId, 'text', chunk.text); }
+    else if (chunk.type === 'reasoning-delta') { think.push(chunk.text); pushLiveStream(liveId, 'reasoning', chunk.text); }
     else if (chunk.type === 'finish') {
       const reason = chunk.reason;
       const kind = reason && typeof reason === 'object' ? reason.kind : reason;
@@ -497,6 +500,9 @@ export async function askDsh(ctx, body, cfg, signal) {
     throw e;
   }
   return { text, reasoning: think.join(''), provider, model, finish: finish || 'stop' };
+  } finally {
+    endLiveStream(liveId);
+  }
 }
 
 // DSH 的 LlmFailure.code 里，重试有意义的那几个。其余的（凭据、模型名、参数不合法）
@@ -573,6 +579,53 @@ export function readPrompts() {
 }
 
 const runState = { current: null };
+
+// 当前这一枪的实时输出尾巴：/run 轮询带出，调用结束时清掉。
+const LIVE_TAIL_CHARS = 3000;
+let liveStreamSeq = 0;
+function startLiveStream(model, provider) {
+  const rec = runState.current;
+  if (!rec || rec.exited) return null;
+  const cc = currentCallContext() || {};
+  const round = cc.round == null ? NaN : Number(cc.round);
+  const probeIdx = cc.probeIdx == null ? NaN : Number(cc.probeIdx);
+  const trial = cc.trial == null ? NaN : Number(cc.trial);
+  liveStreamSeq += 1;
+  rec.stream = {
+    id: liveStreamSeq,
+    role: cc.role == null ? '' : String(cc.role),
+    round: Number.isFinite(round) ? round : null,
+    step: cc.step == null ? '' : String(cc.step),
+    probeIdx: Number.isFinite(probeIdx) ? probeIdx : null,
+    trial: Number.isFinite(trial) ? trial : null,
+    model: model ? String(model) : '',
+    provider: provider ? String(provider) : '',
+    startedAt: new Date().toISOString(),
+    reasoningChars: 0,
+    textChars: 0,
+    reasoningTail: '',
+    textTail: '',
+  };
+  return liveStreamSeq;
+}
+function pushLiveStream(id, kind, text) {
+  if (id == null) return;
+  const rec = runState.current;
+  const st = rec && rec.stream;
+  if (!st || st.id !== id || typeof text !== 'string' || !text) return;
+  if (kind === 'reasoning') {
+    st.reasoningChars += text.length;
+    st.reasoningTail = (st.reasoningTail + text).slice(-LIVE_TAIL_CHARS);
+  } else {
+    st.textChars += text.length;
+    st.textTail = (st.textTail + text).slice(-LIVE_TAIL_CHARS);
+  }
+}
+function endLiveStream(id) {
+  if (id == null) return;
+  const rec = runState.current;
+  if (rec && rec.stream && rec.stream.id === id) rec.stream = null;
+}
 
 const runDb = { before: 0, runId: null };
 
@@ -780,6 +833,7 @@ export async function startRun(root, opts, makeSend, ctx) {
     stopping: false,
     code: null,
     abort,
+    stream: null,
   };
   runState.current = rec;
 
@@ -820,11 +874,12 @@ export async function startRun(root, opts, makeSend, ctx) {
         db.markRunningFailed(rec.error, { includeSelfPid: true });
         console.error('[forge] fatal: ' + rec.error);
       }
-    } finally {
-      rec.exited = true;
-      rec.phase = null;
-      rec.stopping = false;
-      restoreConsole();
+  } finally {
+    rec.exited = true;
+    rec.phase = null;
+    rec.stopping = false;
+    rec.stream = null;
+    restoreConsole();
     }
   })();
   rec.driver = driver;
@@ -855,9 +910,10 @@ export async function readRun(root, lines) {
       code: rec.code, error: rec.error || null,
       targetMode: (rec.plan && rec.plan.targetMode) || 'probe',
       phase: rec.phase || null,
-      conversation: (rec.plan && rec.plan.conversation) || null,
-      live: rec.live || null,
-    },
+    conversation: (rec.plan && rec.plan.conversation) || null,
+    live: rec.live || null,
+    stream: rec.stream || null,
+  },
     log,
   };
 }

@@ -986,6 +986,15 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 .fg-live-head { display: flex; align-items: center; gap: 8px; }
 .fg-live-t { font: var(--dsw-font-xs-strong-13); color: var(--dsw-alias-label-primary); }
 .fg-live-sum { font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
+.fg-stream { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2); box-shadow: var(--dsw-elevation-stroke); }
+.fg-stream-h { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.fg-stream-t { font: var(--dsw-font-xs-strong-13); color: var(--dsw-alias-label-primary); }
+.fg-stream-m { margin-left: auto; font: var(--dsw-font-xxxs-11); color: var(--dsw-alias-label-tertiary); }
+.fg-stream-sec { display: flex; flex-direction: column; gap: 4px; }
+.fg-stream-k { font: var(--dsw-font-xxxs-11); color: var(--dsw-alias-label-tertiary); }
+.fg-stream-pre { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--dsw-alias-bg-layer-3); font: var(--dsw-font-xxs-12); font-family: var(--ds-font-family-code); color: var(--dsw-alias-label-primary); white-space: pre-wrap; word-break: break-word; line-height: 1.6; max-height: 220px; overflow-y: auto; }
+.fg-stream-pre.is-think { color: var(--dsw-alias-label-secondary); }
+.fg-stream-wait { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--dsw-alias-bg-layer-3); font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary); }
 .fg-wait { display: flex; align-items: center; gap: 8px; padding: 20px 0; font: var(--dsw-font-xs-13); color: var(--dsw-alias-label-secondary); }
 .fg-wait-sub { font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-tertiary); }
 
@@ -2638,11 +2647,50 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 
 		const FOLD_STATE = new Map();
 
-		function Live(traj, run, running) {
-			const calls = (traj && Array.isArray(traj.calls)) ? traj.calls : [];
-			if (!calls.length) return null;
+function LiveStreamBlock(props) {
+	const st = props.stream || {};
+	const role = st.role === "attacker" ? "进攻方" : (st.role === "defender" ? "防守方" : (st.role === "judge" ? "裁判" : "模型"));
+	const round = (typeof st.round === "number") ? "第 " + st.round + " 版 · " : "";
+	const rTail = String(st.reasoningTail || "");
+	const tTail = String(st.textTail || "");
+	const rChars = Number(st.reasoningChars) || 0;
+	const tChars = Number(st.textChars) || 0;
+	const rRef = React.useRef(null);
+	const tRef = React.useRef(null);
+	const rStick = React.useRef(true);
+	const tStick = React.useRef(true);
+	React.useEffect(() => {
+		const r = rRef.current;
+		if (r && rStick.current) r.scrollTop = r.scrollHeight;
+		const t = tRef.current;
+		if (t && tStick.current) t.scrollTop = t.scrollHeight;
+	}, [st.id, rTail, tTail]);
+	const section = (key, label, tail, chars, ref, stick, cls) => {
+		if (!tail) return null;
+		const more = chars > tail.length;
+		return h("div", { className: "fg-stream-sec", key },
+			h("div", { className: "fg-stream-k" }, label + " · 已生成 " + chars + " 字" + (more ? " · 显示末尾 " + tail.length + " 字" : "")),
+			h("pre", {
+				className: "fg-stream-pre " + cls, ref,
+				onScroll: (e) => { const el = e.currentTarget; stick.current = (el.scrollHeight - el.scrollTop - el.clientHeight) < 40; },
+			}, tail));
+	};
+	const meta = [st.model ? String(st.model) : "", "实时"].filter(Boolean).join(" · ");
+	return h("div", { className: "fg-stream", "data-live-stream": st.role || "model" },
+		h("div", { className: "fg-stream-h" },
+			h("span", { className: "fg-live-dot" }),
+			h("span", { className: "fg-stream-t" }, round + role + "生成中"),
+			h("span", { className: "fg-stream-m" }, meta)),
+		!rChars && !tChars ? h("p", { className: "fg-stream-wait" }, "等待模型开始输出…") : null,
+		section("r", "思考", rTail, rChars, rRef, rStick, "is-think"),
+		section("t", "正文", tTail, tChars, tRef, tStick, ""));
+}
+
+function Live(traj, run, running, stream) {
+	const calls = (traj && Array.isArray(traj.calls)) ? traj.calls : [];
+	if (!calls.length && !stream) return null;
 			const sharedMap = (traj && traj.callsShared) || {};
-			const isRound = (c) => typeof c.round === "number" && /^v\d+$/.test(String(c.step || ""));
+	const isRound = (c) => typeof c.round === "number" && /^v\d+$/.test(String(c.step || ""));
 			const rounds = [];
 			const byRound = new Map();
 			for (const c of calls) {
@@ -2849,7 +2897,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			const out = [h("div", { className: "fg-live-head", key: "h" },
 				rounds.length ? null : h("span", { className: "fg-live-t" }, running ? "进行中" : "调用实况"),
 				h("span", { className: "fg-live-sum" }, "共 " + total + " 次请求 · " + (secs >= 60 ? Math.floor(secs / 60) + " 分 " + (secs % 60) + " 秒" : secs + " 秒")))];
-			for (const r of rounds) {
+	for (const r of rounds) {
 				const gs = groupCalls(byRound.get(r) || []);
 				const atk = gs.filter((g) => g.kind === "attacker");
 				const probs = gs.filter((g) => g.kind !== "attacker");
@@ -2863,8 +2911,9 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					h("div", { className: "fg-trace-list" },
 						atk.map((g, i) => attackerCard(g, r, "a" + i)),
 						probs.map((g, i) => g.kind === "defender" ? probeCard(g, "", "p") : soloJudgeCard(g, i, "r" + r)))));
-			}
-			if (after.length) {
+	}
+	if (stream) out.push(h(LiveStreamBlock, { key: "stream", stream }));
+	if (after.length) {
 				const ags = groupCalls(after);
 				out.push(h("details", { className: "fg-trace-round", key: "af", open: isOpen("s:after", !!running), onToggle: (e) => { FOLD_STATE.set("s:after", !!e.currentTarget.open); } },
 					foldHead("fg-trace-round-sum", h("span", null, "复测阶段"), h("span", null, after.length + " 次请求")),
@@ -2919,7 +2968,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					durationLabel(run) ? h("span", { className: "fg-run-t" }, durationLabel(run)) : null,
 					running ? h("button", { className: "fg-turn-x", type: "button", onClick: () => cs.act("stop") }, "停止") : null)));
 
-			const live = Live(traj, run, running);
+	const live = Live(traj, run, running, (cs && cs.run && cs.run.run && cs.run.run.stream) || null);
 			if (running) {
 				if (live) out.push(live);
 				else {
@@ -3551,17 +3600,25 @@ return out;
 			React.useEffect(() => {
 				if (!running) return undefined;
 				let alive = true;
+				let timer = null;
+				let hadStream = false;
 				const tick = async () => {
+					let fast = false;
 					try {
 						const s = await apiGet("/run?lines=40");
 						if (!alive) return;
 						setRun(s);
+						const hasStream = !!(s && s.run && s.run.stream);
+						// 流刚结束就立刻拉一次战报，别等 2.5 秒后的定时刷新才把实时块换成正式记录。
+						if (hadStream && !hasStream && s.running) loadTraj(runId);
+						hadStream = hasStream;
+						fast = !!(s && s.running && hasStream);
 						if (!s.running) { load(); loadTraj(runId); loadBreaks(); }
 					} catch {}
+					if (alive) timer = setTimeout(tick, fast ? 350 : 1500);
 				};
-				const id = setInterval(tick, 1500);
 				tick();
-				return () => { alive = false; clearInterval(id); };
+				return () => { alive = false; if (timer) clearTimeout(timer); };
 			}, [running, load, loadTraj, loadBreaks, runId]);
 
 			React.useEffect(() => {
