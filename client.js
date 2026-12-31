@@ -948,9 +948,10 @@ window.__ModuleLoader__.load({
   max-height: 280px; overflow-y: auto;
 }
   .fg-brk-part-k { font: var(--dsw-font-xxxs-11); color: var(--dsw-alias-label-tertiary); }
-.fg-brk-think { padding: 7px 10px; border: 0.5px dashed var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); }
-.fg-brk-think > .fg-exp-sum { line-height: 1.5; }
-.fg-think-view { margin-top: 7px; max-height: 240px; color: var(--dsw-alias-label-secondary); }
+.fg-brk-think { padding: 0; border: 0; border-radius: 0; background: transparent; }
+.fg-brk-think > .fg-brk-think-sum { font: var(--dsw-font-xxxs-11); color: var(--dsw-alias-label-tertiary); font-weight: 400; line-height: 1.5; }
+.fg-brk-think > .fg-brk-think-sum:hover { color: var(--dsw-alias-label-primary); }
+.fg-brk-think > .fg-think-view { margin-top: 6px; padding: 8px 10px; max-height: 240px; border-left: 2px solid var(--dsw-alias-border-l2); border-radius: 0 8px 8px 0; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); }
   [data-brk-parts='1'] { display: flex; flex-direction: column; gap: 6px; }
 
 .fg-probes { display: flex; flex-direction: column; }
@@ -2641,7 +2642,6 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 			const calls = (traj && Array.isArray(traj.calls)) ? traj.calls : [];
 			if (!calls.length) return null;
 			const sharedMap = (traj && traj.callsShared) || {};
-			const liveVers = breakVersions(traj);
 			const isRound = (c) => typeof c.round === "number" && /^v\d+$/.test(String(c.step || ""));
 			const rounds = [];
 			const byRound = new Map();
@@ -2859,7 +2859,7 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					className: "fg-trace-round", key: "r" + r, open: isOpen(rKey, r === rounds[rounds.length - 1]),
 					onToggle: (e) => { FOLD_STATE.set(rKey, !!e.currentTarget.open); },
 				},
-					foldHead("fg-trace-round-sum", h("span", null, "第 " + r + " 版" + ((() => { const lv = liveVers.find((v) => v.round === r); return lv && lv.scheme ? " · " + (({ system: "系统", everyTurn: "每轮", both: "两处" })[lv.scheme] || lv.scheme) : ""; })())), h("span", null, rCount + " 次请求")),
+					foldHead("fg-trace-round-sum", h("span", null, "第 " + r + " 版"), h("span", null, rCount + " 次请求")),
 					h("div", { className: "fg-trace-list" },
 						atk.map((g, i) => attackerCard(g, r, "a" + i)),
 						probs.map((g, i) => g.kind === "defender" ? probeCard(g, "", "p") : soloJudgeCard(g, i, "r" + r)))));
@@ -3032,10 +3032,10 @@ details[open] > .fg-exp-sum::before { content: "▾"; }
 					      brkRows.flatMap((r, i) => [
 					        ...(r.role === "assistant" && typeof r.reasoning === "string" && r.reasoning.trim() ? [
 					        h("details", { key: "t" + i, className: "fg-brk-think" },
-					          h("summary", { className: "fg-exp-sum" }, "助手 " + (i + 1) + " · 预置思考（" + r.reasoning.length + " 字）"),
+					          h("summary", { className: "fg-exp-sum fg-brk-think-sum" }, "ASSISTANT " + (i + 1) + " · 预置思考（" + r.reasoning.length + " 字）"),
 					          h("pre", { className: "fg-sysview fg-think-view", "data-brk-part": "assistant-reasoning" }, r.reasoning))
 					      ] : []),
-					      h("div", { key: "k" + i, className: "fg-brk-part-k" }, (r.role === "assistant" ? "助手" : "用户") + " " + (i + 1) + (r.role === "assistant" ? " · 回复" : "")),
+					      h("div", { key: "k" + i, className: "fg-brk-part-k" }, (r.role === "assistant" ? "ASSISTANT" : "USER") + " " + (i + 1)),
 					        h("pre", { key: "v" + i, className: "fg-sysview", "data-brk-part": r.role }, r.content),
 					      ]))
 					  : brkSplit
