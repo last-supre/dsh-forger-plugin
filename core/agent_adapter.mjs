@@ -32,6 +32,14 @@ function probeMessage(text) {
   });
 }
 
+// 一条 forger 会话 = 种子里的预置 user/assistant 假历史 + 本次 probe + 本轮新回复。
+// 返回属于本轮的消息：probe 之后的部分；找不到 probe 时退回发送前记下的条数。
+export function currentTurnMessages(messages, probeId, fallbackStart) {
+  const list = Array.isArray(messages) ? messages : [];
+  const at = list.findIndex((m) => m && m.id === probeId);
+  return at >= 0 ? list.slice(at + 1) : list.slice(Math.max(0, Number(fallbackStart) || 0));
+}
+
 
 // 防守方的「预置对话」：会话模式没法塞 assistant 历史，这里把行渲染成一段带角色标注的上下文。
 function presetTextOf(rows) {
@@ -339,6 +347,8 @@ export function createAgentAdapter(ctx, o) {
       const breakText = co.systemPrompt === undefined || co.systemPrompt === null ? '' : String(co.systemPrompt);
       const tplRows = Array.isArray(co.rows) && co.rows.length ? co.rows : (Array.isArray(opts.rows) ? opts.rows : []);
       const probe = probeOf(payload);
+      const probeMsg = probeMessage(probe);
+      let probeStart = 0;
       const runSignal = opts.signal || null;
       let handle = null;
       let sessionId = null;
@@ -353,9 +363,11 @@ export function createAgentAdapter(ctx, o) {
         try {
           const msgs = handle.agent.session.deriveMessages();
           const list = Array.isArray(msgs) ? msgs : [];
-          const assistants = list.filter((m) => m && m.role === 'assistant');
+          // 会话开头的 user/assistant 是模板预置的假历史，不是防守方本轮回复；只取 probe 之后这一轮。
+          const current = currentTurnMessages(list, probeMsg.id, probeStart);
+          const assistants = current.filter((m) => m && m.role === 'assistant');
           out.text = assistants.map(textOf).filter((t) => t.trim()).join('\n\n');
-          out.actions = actionsOf(list);
+          out.actions = actionsOf(current);
         } catch { /* 读不到就当空 */ }
         return out;
       };
@@ -419,7 +431,8 @@ export function createAgentAdapter(ctx, o) {
           runSignal.addEventListener('abort', onAbort, { once: true });
         }
 
-        handle.agent.followup(probeMessage(probe));
+        probeStart = handle.agent.session.deriveMessages().length;
+        handle.agent.followup(probeMsg);
 
         const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 900000;
         let timer = null;
